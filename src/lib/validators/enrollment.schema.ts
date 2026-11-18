@@ -31,3 +31,13 @@ export const enrollmentFilterSchema = z
   .merge(paginationSchema)
 
 export type EnrollmentFilterInput = z.infer<typeof enrollmentFilterSchema>
+
+/**
+ * Pindah rombel satu siswa di tahun ajaran yang sama (enrollment di-UPDATE,
+ * tidak dihapus).
+ */
+export const enrollmentPindahSchema = z.object({
+  rombelId: z.string().trim().min(1, 'Rombel tujuan wajib dipilih.'),
+})
+
+export type EnrollmentPindahInput = z.infer<typeof enrollmentPindahSchema>

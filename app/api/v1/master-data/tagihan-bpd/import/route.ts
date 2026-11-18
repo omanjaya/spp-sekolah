@@ -4,7 +4,7 @@ import { apiHandler, requireRole } from '@/lib/api-handler'
 import { ROLES } from '@/core/constants'
 import { ValidationError } from '@/core/errors'
 import { parseTagihanBpd } from '@/lib/excel/tagihan-bpd-parser'
-import { importTagihanBpd } from '@/services/tagihan-bpd.service'
+import { importTagihanBpd, previewImportTagihanBpd } from '@/services/tagihan-bpd.service'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -44,6 +44,12 @@ export const POST = apiHandler(async (req: NextRequest) => {
     throw new ValidationError(
       `Tidak ada data yang berhasil diparsing. ${parsed.errors[0] ?? ''}`.trim(),
     )
+  }
+
+  // ?dryRun=1 → hanya hitung dampak (tidak menghapus/menulis apa pun).
+  if (req.nextUrl.searchParams.get('dryRun') === '1') {
+    const preview = await previewImportTagihanBpd(parsed, file.name)
+    return { ...preview, parseErrors: parsed.errors }
   }
 
   const result = await importTagihanBpd(

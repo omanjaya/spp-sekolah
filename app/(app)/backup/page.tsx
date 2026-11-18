@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Archive,
@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   AlertDialog,
   AlertDialogContent,
@@ -32,6 +33,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { apiFetch } from '@/lib/http';
+import { formatAngka, hariIniWita } from '@/lib/format';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -77,7 +79,7 @@ const TABLE_LABELS: Record<string, { label: string; icon: string }> = {
   tahunAjaran:           { label: 'Tahun Ajaran',          icon: '📅' },
   rombel:                { label: 'Rombel / Kelas',        icon: '🏫' },
   siswa:                 { label: 'Data Siswa',            icon: '👩‍🎓' },
-  enrollment:            { label: 'Enrollment',            icon: '📋' },
+  enrollment:            { label: 'Penempatan Kelas',      icon: '📋' },
   pembayaran:            { label: 'Pembayaran Sumbangan Komite',        icon: '💰' },
   keringanan:            { label: 'Keringanan',            icon: '🎖️' },
   pelunasan:             { label: 'Pelunasan',             icon: '✅' },
@@ -89,7 +91,22 @@ const TABLE_LABELS: Record<string, { label: string; icon: string }> = {
   auditLog:              { label: 'Audit Log',             icon: '📜' },
 };
 
-const numberFmt = new Intl.NumberFormat('id-ID');
+const KATA_KONFIRMASI = 'PULIHKAN';
+
+/** Ambil pesan error dari respons yang belum tentu JSON (mis. 413 dari proxy). */
+async function pesanDariRespons(res: Response): Promise<string> {
+  const text = await res.text().catch(() => '');
+  try {
+    const json = JSON.parse(text) as { error?: { message?: string } };
+    if (json?.error?.message) return json.error.message;
+  } catch {
+    /* bukan JSON */
+  }
+  if (res.status === 413) return 'File terlalu besar untuk diterima server.';
+  if (res.status === 401 || res.status === 403) return 'Sesi habis atau Anda tidak berhak. Silakan login ulang.';
+  if (res.status === 504 || res.status === 502) return 'Server tidak merespons tepat waktu. Coba lagi.';
+  return `Server menjawab dengan kesalahan (${res.status}).`;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -100,6 +117,7 @@ function formatBytes(bytes: number): string {
 // ─── Main Page ───────────────────────────────────────────────────────────────
 
 export default function BackupPage() {
+  const queryClient = useQueryClient();
   const [isDownloading, setIsDownloading] = useState(false);
 
   // ── Restore state ────────────────────────────────────────────────────
@@ -114,7 +132,7 @@ export default function BackupPage() {
   const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
   const [confirmText, setConfirmText] = useState('');
 
-  const { data: countsData, isLoading, isError } = useQuery({
+  const { data: countsData, isLoading, isError, refetch: refetchCounts } = useQuery({
     queryKey: ['backup', 'counts'],
     queryFn: () => apiFetch<BackupCounts>('/api/v1/backup?countsOnly=true'),
     staleTime: 60_000,
@@ -129,12 +147,12 @@ export default function BackupPage() {
     toast.info('Membuat backup… harap tunggu.');
     try {
       const res = await fetch('/api/v1/backup', { credentials: 'include' });
-      if (!res.ok) throw new Error(`Server error ${res.status}`);
+      if (!res.ok) throw new Error(await pesanDariRespons(res));
 
       const blob  = await res.blob();
       const url   = URL.createObjectURL(blob);
       const a     = document.createElement('a');
-      const date  = new Date().toISOString().slice(0, 10);
+      const date  = hariIniWita();
       a.href      = url;
       a.download  = `spp_backup_${date}.json.gz`;
       document.body.appendChild(a);
@@ -142,7 +160,7 @@ export default function BackupPage() {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      toast.success(`Backup selesai! File: spp_backup_${date}.json.gz`);
+      toast.success(`Backup selesai. File: spp_backup_${date}.json.gz`);
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : 'Gagal membuat backup.');
     } finally {
@@ -168,14 +186,15 @@ export default function BackupPage() {
         body: formData,
       });
 
-      if (!res.ok) {
-        const json = await res.json() as { error?: { message?: string } };
-        throw new Error(json.error?.message ?? `Server error ${res.status}`);
-      }
+      if (!res.ok) throw new Error(await pesanDariRespons(res));
 
       // Read SSE stream
       const reader = res.body?.getReader();
-      if (!reader) throw new Error('No response body');
+      if (!reader) throw new Error('Server tidak mengirim hasil pemulihan.');
+
+      // Stream bisa putus tanpa event `done`/`error` (koneksi/proxy). Lacak supaya
+      // pengguna tidak dikembalikan ke pemilih file tanpa penjelasan.
+      let selesai = false;
 
       const decoder = new TextDecoder();
       let buffer = '';
@@ -212,24 +231,34 @@ export default function BackupPage() {
                 return [...prev, updated];
               });
             } else if (event.type === 'done') {
+              selesai = true;
               setRestoreDone(true);
               const totalInserted = Object.values(event.summary).reduce((s, v) => s + v.inserted, 0);
-              toast.success(`Restore selesai! ${numberFmt.format(totalInserted)} baris berhasil diimpor.`);
+              toast.success(`Pemulihan selesai. ${formatAngka(totalInserted)} baris ditambahkan.`);
             } else if (event.type === 'error') {
+              selesai = true;
               setRestoreError(event.message);
-              toast.error(`Restore gagal: ${event.message}`);
+              toast.error(`Pemulihan gagal: ${event.message}`);
             }
           } catch {
             // ignore malformed event
           }
         }
       }
+
+      if (!selesai) {
+        throw new Error(
+          'Sambungan ke server terputus sebelum pemulihan selesai. Sebagian tabel mungkin sudah terisi. Aman untuk mengulang dengan file yang sama: data yang sudah masuk akan dilewati.',
+        );
+      }
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Gagal melakukan restore.';
+      const msg = e instanceof Error ? e.message : 'Gagal memulihkan data.';
       setRestoreError(msg);
       toast.error(msg);
     } finally {
       setIsRestoring(false);
+      // Data di seluruh aplikasi bisa berubah → buang semua cache (termasuk angka "Isi Backup").
+      void queryClient.invalidateQueries();
     }
   }
 
@@ -245,14 +274,14 @@ export default function BackupPage() {
     <div className="space-y-6">
       <PageHeader
         title="Backup Data"
-        description="Ekspor semua data sistem ke file JSON terkompresi (.json.gz)."
+        description="Unduh salinan seluruh data sistem, atau pulihkan data dari file backup."
       />
 
       {/* ── Info Cards ── */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Card className="border-slate-200">
           <CardContent className="flex items-center gap-4 p-5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
               <Database className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
@@ -261,7 +290,7 @@ export default function BackupPage() {
                 <Skeleton className="h-6 w-24 mt-1" />
               ) : (
                 <p className="text-xl font-bold tabular-nums">
-                  {numberFmt.format(countsData?.totalRows ?? 0)}
+                  {isError ? '—' : formatAngka(countsData?.totalRows ?? 0)}
                 </p>
               )}
             </div>
@@ -270,7 +299,7 @@ export default function BackupPage() {
 
         <Card className="border-slate-200">
           <CardContent className="flex items-center gap-4 p-5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
               <FileJson className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
@@ -279,9 +308,9 @@ export default function BackupPage() {
                 <Skeleton className="h-6 w-24 mt-1" />
               ) : (
                 <p className="text-xl font-bold tabular-nums">
-                  {formatBytes(estimatedCompressed)}
+                  {isError ? '—' : formatBytes(estimatedCompressed)}
                   <span className="ml-1 text-xs font-normal text-slate-400">
-                    (gzip)
+                    (terkompresi)
                   </span>
                 </p>
               )}
@@ -291,7 +320,7 @@ export default function BackupPage() {
 
         <Card className="border-slate-200">
           <CardContent className="flex items-center gap-4 p-5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-green-50 text-green-600">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
               <HardDrive className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
@@ -307,18 +336,26 @@ export default function BackupPage() {
         <CardHeader>
           <div className="flex items-center gap-2">
             <Archive className="h-4 w-4 text-slate-500" aria-hidden="true" />
-            <CardTitle className="text-base font-semibold">Download Backup</CardTitle>
+            <CardTitle className="text-base font-semibold">Unduh Backup</CardTitle>
           </div>
           <CardDescription>
-            Semua tabel diekspor ke satu file JSON terkompresi. Proses berlangsung di server
-            dan di-stream langsung — tidak ada batas ukuran.
+            Semua tabel disalin ke satu file terkompresi (.json.gz). Untuk data yang besar proses
+            ini bisa memakan waktu beberapa menit.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {isError && (
-            <div className="flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive"
+            >
               <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              Gagal memuat informasi backup. Periksa koneksi dan coba lagi.
+              <span className="min-w-0 flex-1">
+                Gagal memuat jumlah data. Backup tetap bisa diunduh.
+              </span>
+              <Button variant="outline" size="sm" onClick={() => void refetchCounts()}>
+                Coba lagi
+              </Button>
             </div>
           )}
 
@@ -336,14 +373,14 @@ export default function BackupPage() {
             ) : (
               <>
                 <Download className="h-4 w-4" aria-hidden="true" />
-                Download Backup Sekarang
+                Unduh Backup Sekarang
               </>
             )}
           </Button>
 
           <p className="text-xs text-slate-500">
             File: <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono">
-              spp_backup_{new Date().toISOString().slice(0, 10)}.json.gz
+              spp_backup_{hariIniWita()}.json.gz
             </code>
           </p>
         </CardContent>
@@ -362,8 +399,12 @@ export default function BackupPage() {
                 <Skeleton key={i} className="h-9 w-full" />
               ))}
             </div>
+          ) : isError ? (
+            <p className="text-sm text-slate-500">
+              Rincian tabel tidak dapat dimuat. Gunakan tombol &quot;Coba lagi&quot; di atas.
+            </p>
           ) : (
-            <div className="overflow-hidden rounded-md border border-slate-200">
+            <div className="overflow-x-auto rounded-md border border-slate-200">
               <table className="w-full text-sm">
                 <thead className="bg-slate-50">
                   <tr>
@@ -374,7 +415,7 @@ export default function BackupPage() {
                       Jumlah Baris
                     </th>
                     <th className="px-4 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-slate-500 hidden sm:table-cell">
-                      Est. Ukuran
+                      Perkiraan Ukuran
                     </th>
                   </tr>
                 </thead>
@@ -390,7 +431,7 @@ export default function BackupPage() {
                           <span className="ml-2 font-mono text-xs text-slate-400">{key}</span>
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                          {numberFmt.format(count)}
+                          {formatAngka(count)}
                         </td>
                         <td className="px-4 py-2.5 text-right text-slate-500 hidden sm:table-cell text-xs">
                           {formatBytes(estBytes)}
@@ -402,10 +443,10 @@ export default function BackupPage() {
                   <tr className="bg-slate-50 font-semibold">
                     <td className="px-4 py-2.5 text-slate-800">Total</td>
                     <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900">
-                      {numberFmt.format(countsData?.totalRows ?? 0)}
+                      {formatAngka(countsData?.totalRows ?? 0)}
                     </td>
                     <td className="px-4 py-2.5 text-right text-slate-600 hidden sm:table-cell text-xs">
-                      {formatBytes(estimatedUncompressed)} → {formatBytes(estimatedCompressed)} gzip
+                      {formatBytes(estimatedUncompressed)} → {formatBytes(estimatedCompressed)} terkompresi
                     </td>
                   </tr>
                 </tbody>
@@ -420,11 +461,12 @@ export default function BackupPage() {
         <CardHeader>
           <div className="flex items-center gap-2">
             <RefreshCw className="h-4 w-4 text-slate-500" aria-hidden="true" />
-            <CardTitle className="text-base font-semibold">Restore Data</CardTitle>
+            <CardTitle className="text-base font-semibold">Pulihkan Data</CardTitle>
           </div>
           <CardDescription>
-            Upload file backup <code className="rounded bg-slate-100 px-1 font-mono">.json.gz</code> untuk
-            mengembalikan data. Data yang sudah ada tidak akan ditimpa (skip duplicates).
+            Unggah file backup <code className="rounded bg-slate-100 px-1 font-mono">.json.gz</code> untuk
+            mengembalikan data yang hilang. Pemulihan hanya <strong>menambah</strong> baris yang belum
+            ada; data yang sudah ada tidak ditimpa dan tidak dihapus.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -465,9 +507,12 @@ export default function BackupPage() {
               )}
 
               {restoreError && (
-                <div className="flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {restoreError}
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Pemulihan gagal: {restoreError}</span>
                 </div>
               )}
 
@@ -483,7 +528,7 @@ export default function BackupPage() {
                   className="gap-2"
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                  Mulai Restore
+                  Mulai Pemulihan
                 </Button>
                 {restoreFile && (
                   <Button variant="ghost" size="sm" onClick={resetRestore}>
@@ -495,20 +540,26 @@ export default function BackupPage() {
           )}
 
           {/* Progress */}
-          {(isRestoring || restoreDone) && (
+          {(isRestoring || restoreDone || restoreProgress.length > 0) && (
             <div className="space-y-3">
               {isRestoring && !restoreDone && (
                 <div className="flex items-center gap-2 text-sm text-slate-600">
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  Sedang restore… jangan tutup halaman ini.
+                  Sedang memulihkan… jangan tutup halaman ini.
                 </div>
               )}
 
               {restoreDone && (
-                <div className="flex items-center gap-2 text-sm font-medium text-green-700">
+                <div className="flex items-center gap-2 text-sm font-medium text-success" role="status">
                   <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  Restore selesai! Semua tabel berhasil diproses.
+                  Pemulihan selesai. Semua tabel sudah diproses.
                 </div>
+              )}
+
+              {!isRestoring && !restoreDone && restoreProgress.length > 0 && (
+                <p className="text-sm font-medium text-slate-700">
+                  Tabel yang sempat diproses sebelum pemulihan berhenti:
+                </p>
               )}
 
               <div className="overflow-hidden rounded-md border border-slate-200">
@@ -517,9 +568,9 @@ export default function BackupPage() {
                     <tr>
                       <th className="px-3 py-2 text-left font-semibold uppercase tracking-wide text-slate-500">Tabel</th>
                       <th className="px-3 py-2 text-right font-semibold uppercase tracking-wide text-slate-500">Total</th>
-                      <th className="px-3 py-2 text-right font-semibold uppercase tracking-wide text-slate-500 hidden sm:table-cell">Baru</th>
-                      <th className="px-3 py-2 text-right font-semibold uppercase tracking-wide text-slate-500 hidden sm:table-cell">Skip</th>
-                      <th className="px-3 py-2 text-slate-500 w-32">Progress</th>
+                      <th className="px-3 py-2 text-right font-semibold uppercase tracking-wide text-slate-500 hidden sm:table-cell">Ditambahkan</th>
+                      <th className="px-3 py-2 text-right font-semibold uppercase tracking-wide text-slate-500 hidden sm:table-cell">Sudah ada</th>
+                      <th className="px-3 py-2 text-left font-semibold uppercase tracking-wide text-slate-500 w-32">Kemajuan</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -533,16 +584,16 @@ export default function BackupPage() {
                             <span className="font-medium text-slate-700">{info.label}</span>
                           </td>
                           <td className="px-3 py-2 text-right tabular-nums text-slate-600">
-                            {numberFmt.format(p.total)}
+                            {formatAngka(p.total)}
                           </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-green-700 hidden sm:table-cell">
-                            +{numberFmt.format(p.inserted)}
+                          <td className="px-3 py-2 text-right tabular-nums text-success hidden sm:table-cell">
+                            +{formatAngka(p.inserted)}
                           </td>
                           <td className="px-3 py-2 text-right tabular-nums text-slate-400 hidden sm:table-cell">
-                            {numberFmt.format(p.skipped)}
+                            {formatAngka(p.skipped)}
                           </td>
                           <td className="px-3 py-2">
-                            <Progress value={pct} className="h-1.5" />
+                            <Progress value={pct} className="h-1.5" aria-label={`Kemajuan ${info.label}`} />
                           </td>
                         </tr>
                       );
@@ -553,16 +604,18 @@ export default function BackupPage() {
 
               {restoreDone && (
                 <Button variant="outline" size="sm" onClick={resetRestore} className="gap-2">
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Restore File Lain
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Pulihkan File Lain
                 </Button>
               )}
             </div>
           )}
 
-          <p className="text-xs text-amber-700 bg-amber-50 rounded-md border border-amber-200 px-3 py-2">
-            <strong>Perhatian:</strong> Setelah restore, semua pengguna harus login ulang dengan password default{' '}
-            <code className="rounded bg-amber-100 px-1 font-mono">Reset@2026!</code> lalu segera ganti password.
+          <p className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-slate-700">
+            <strong>Tentang akun pengguna:</strong> akun yang sudah ada tidak diubah — kata sandinya
+            tetap. Akun yang hanya ada di file backup dibuat dalam keadaan <strong>nonaktif</strong>{' '}
+            tanpa kata sandi yang bisa dipakai; Super Admin perlu mengaktifkannya dan mengatur kata
+            sandi baru di Pengaturan → Pengguna.
           </p>
         </CardContent>
       </Card>
@@ -571,35 +624,34 @@ export default function BackupPage() {
       <AlertDialog open={showRestoreConfirm} onOpenChange={setShowRestoreConfirm}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-red-700">
+            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
               <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden="true" />
-              Konfirmasi Restore Data
+              Pulihkan data dari file ini?
             </AlertDialogTitle>
-            <AlertDialogDescription className="space-y-3 text-left">
-              <p>
-                Aksi ini tidak bisa dibatalkan. Data yang sudah ada di database akan dipertahankan
-                (skip), tapi data baru akan diimpor.
-              </p>
-              {restoreFile && (
-                <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-                  <p className="font-medium text-slate-800">{restoreFile.name}</p>
-                  <p className="text-slate-500">{formatBytes(restoreFile.size)}</p>
-                </div>
-              )}
-              <div className="space-y-1.5">
-                <p className="text-sm font-medium text-slate-700">
-                  Ketik <strong>RESTORE</strong> untuk konfirmasi:
-                </p>
-                <Input
-                  value={confirmText}
-                  onChange={(e) => setConfirmText(e.target.value)}
-                  placeholder="RESTORE"
-                  className="font-mono"
-                  autoComplete="off"
-                />
-              </div>
+            <AlertDialogDescription className="text-left">
+              Baris yang belum ada di database akan ditambahkan; data yang sudah ada tidak ditimpa.
+              Baris yang sudah ditambahkan tidak bisa dibatalkan dari aplikasi.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {restoreFile && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+              <p className="font-medium text-slate-800">{restoreFile.name}</p>
+              <p className="text-slate-500">{formatBytes(restoreFile.size)}</p>
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="restore-confirm">
+              Ketik <strong>{KATA_KONFIRMASI}</strong> untuk melanjutkan
+            </Label>
+            <Input
+              id="restore-confirm"
+              value={confirmText}
+              onChange={(e) => setConfirmText(e.target.value)}
+              placeholder={KATA_KONFIRMASI}
+              className="font-mono"
+              autoComplete="off"
+            />
+          </div>
           <AlertDialogFooter>
             <Button
               variant="outline"
@@ -612,7 +664,7 @@ export default function BackupPage() {
             </Button>
             <Button
               variant="destructive"
-              disabled={confirmText !== 'RESTORE'}
+              disabled={confirmText.trim().toUpperCase() !== KATA_KONFIRMASI}
               onClick={() => {
                 setShowRestoreConfirm(false);
                 setConfirmText('');
@@ -620,35 +672,37 @@ export default function BackupPage() {
               }}
             >
               <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
-              Ya, Restore Sekarang
+              Ya, Pulihkan Sekarang
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
       {/* ── Catatan keamanan ── */}
-      <Card className="border-amber-200 bg-amber-50/40">
+      <Card className="border-slate-200">
         <CardContent className="space-y-3 p-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-amber-800">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
             <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-            Catatan Keamanan & Penggunaan
+            Catatan Keamanan &amp; Penggunaan
           </div>
-          <ul className="space-y-1.5 text-xs text-amber-700">
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-              <span><strong>Password tidak disertakan</strong> — hash password user sengaja dihilangkan. Setelah restore, semua user perlu reset password.</span>
+          <ul className="list-disc space-y-1.5 pl-5 text-xs text-slate-600">
+            <li>
+              <strong>Kata sandi tidak disertakan.</strong> File backup tidak memuat kata sandi
+              pengguna. Akun yang dipulihkan dari backup dibuat nonaktif sampai Super Admin
+              mengaktifkan dan mengatur kata sandinya.
             </li>
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-              <span><strong>File terenkripsi gzip</strong> — buka dengan WinRAR, 7-Zip, atau <code className="bg-amber-100 px-1 rounded">gunzip</code> di terminal.</span>
+            <li>
+              <strong>File hanya dikompresi, tidak dienkripsi.</strong> Siapa pun yang memegang
+              file ini bisa membuka isinya (mis. dengan 7-Zip atau WinRAR), termasuk data siswa dan
+              pembayaran.
             </li>
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-              <span><strong>Simpan di tempat aman</strong> — file berisi data siswa, jangan upload ke storage publik.</span>
+            <li>
+              <strong>Simpan di tempat aman.</strong> Jangan mengunggahnya ke penyimpanan publik
+              atau mengirimnya lewat grup percakapan.
             </li>
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-              <span><strong>Backup rutin</strong> — lakukan backup minimal sekali seminggu, terutama setelah import data besar.</span>
+            <li>
+              <strong>Backup rutin.</strong> Unduh backup minimal sekali seminggu, terutama sebelum
+              dan sesudah import data besar.
             </li>
           </ul>
         </CardContent>

@@ -73,6 +73,13 @@ export const tahunAjaranService = {
   async update(id: string, input: TahunAjaranUpdateInput): Promise<TahunAjaranDTO> {
     const exists = await tahunAjaranRepo.findById(id)
     if (!exists) throw new NotFoundError('Tahun ajaran tidak ditemukan.')
+    // Harus selalu ada tepat satu tahun ajaran aktif: yang aktif tidak boleh
+    // dimatikan langsung — aktifkan tahun ajaran lain sebagai gantinya.
+    if (input.isActive === false && exists.isActive) {
+      throw new ConflictError(
+        'Tahun ajaran aktif tidak bisa dinonaktifkan. Aktifkan tahun ajaran lain sebagai gantinya.',
+      )
+    }
     try {
       const data: Prisma.TahunAjaranUpdateInput = {}
       if (input.kode !== undefined) data.kode = input.kode
@@ -110,9 +117,12 @@ export const tahunAjaranService = {
       include: { _count: { select: { rombels: true, enrollments: true } } },
     })
     if (!exists) throw new NotFoundError('Tahun ajaran tidak ditemukan.')
+    if (exists.isActive) {
+      throw new ConflictError('Tahun ajaran aktif tidak bisa dihapus.')
+    }
     if (exists._count.rombels > 0 || exists._count.enrollments > 0) {
       throw new ConflictError(
-        'Tahun ajaran tidak bisa dihapus karena masih memiliki rombel atau enrollment.',
+        'Tahun ajaran tidak bisa dihapus karena masih memiliki rombel atau siswa terdaftar.',
       )
     }
     await tahunAjaranRepo.delete(id)

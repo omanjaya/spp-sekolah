@@ -62,10 +62,27 @@ export interface TidakTerassignEntry {
 
 export type NaikKelasCounts = Record<NaikKelasRowStatus, number>
 
+/** Tindakan bawaan per baris yang ditawarkan ke UI. */
+export type NaikKelasDefaultAction = 'assign' | 'skip' | 'pakai_db' | 'pakai_excel' | 'buat_baru'
+
+/**
+ * Baris pratinjau untuk UI: baris analisis + field yang dibaca halaman
+ * Naik Kelas (rombel asal/tujuan dan tindakan bawaan).
+ */
+export interface NaikKelasPreviewRow extends AnalyzedNaikKelasRow {
+  /** Sama dengan `rombelKode` (rombel tujuan dari Excel). */
+  rombelKodeTujuan: string
+  /** Rombel siswa di tahun ajaran sebelumnya; null bila tidak ada. */
+  rombelKodeAsal: string | null
+  defaultAction: NaikKelasDefaultAction
+}
+
 export interface NaikKelasPreviewResult {
   batchId: string
   tahunAjaranId: string
-  rows: AnalyzedNaikKelasRow[]
+  fileName: string
+  totalRows: number
+  rows: NaikKelasPreviewRow[]
   counts: NaikKelasCounts
   tidakTerassign: TidakTerassignEntry[]
 }
@@ -210,6 +227,8 @@ export const naikKelasService = {
     })
 
     const tidakTerassign: TidakTerassignEntry[] = []
+    /** siswaId → kode rombel di tahun ajaran sebelumnya (untuk kolom "Rombel Asal"). */
+    const rombelAsalBySiswaId = new Map<string, string>()
 
     if (targetTa) {
       // Previous TA = TA with tahunMulai = targetTa.tahunMulai - 1
@@ -221,8 +240,15 @@ export const naikKelasService = {
       if (prevTa) {
         const prevEnrollments = await prisma.enrollment.findMany({
           where: { tahunAjaranId: prevTa.id },
-          select: { siswaId: true, siswa: { select: { nis: true, nama: true } } },
+          select: {
+            siswaId: true,
+            siswa: { select: { nis: true, nama: true } },
+            rombel: { select: { kode: true } },
+          },
         })
+        for (const e of prevEnrollments) {
+          rombelAsalBySiswaId.set(e.siswaId, e.rombel.kode)
+        }
 
         const nisInExcel = new Set(nisList)
         for (const e of prevEnrollments) {
@@ -335,7 +361,29 @@ export const naikKelasService = {
       rows: analyzed,
     })
 
-    return { batchId, tahunAjaranId: targetTahunAjaranId, rows: analyzed, counts, tidakTerassign }
+    // Tindakan bawaan: yang cocok langsung masuk; nama beda memakai nama di
+    // sistem; NIS yang belum dikenal TIDAK otomatis dibuat (harus dipilih).
+    const defaultActionFor = (status: NaikKelasRowStatus): NaikKelasDefaultAction => {
+      if (status === 'MATCH') return 'assign'
+      if (status === 'NAMA_BEDA') return 'pakai_db'
+      return 'skip'
+    }
+    const rows: NaikKelasPreviewRow[] = analyzed.map((r) => ({
+      ...r,
+      rombelKodeTujuan: r.rombelKode,
+      rombelKodeAsal: r.siswaId ? (rombelAsalBySiswaId.get(r.siswaId) ?? null) : null,
+      defaultAction: defaultActionFor(r.status),
+    }))
+
+    return {
+      batchId,
+      tahunAjaranId: targetTahunAjaranId,
+      fileName,
+      totalRows: rows.length,
+      rows,
+      counts,
+      tidakTerassign,
+    }
   },
 
   // ---------------------------------------------------------------------------
@@ -350,17 +398,19 @@ export const naikKelasService = {
   ): Promise<NaikKelasConfirmResult> {
     const entry = naikKelasCache.get(batchId)
     if (!entry || entry.expiresAt <= Date.now()) {
-      throw new ValidationError('Preview sudah kedaluwarsa. Silakan upload ulang file.')
+      throw new ValidationError('Pratinjau sudah kedaluwarsa. Silakan unggah ulang file lalu analisis lagi.')
     }
     if (entry.tahunAjaranId !== tahunAjaranId) {
-      throw new ValidationError('tahunAjaranId tidak cocok dengan preview.')
+      throw new ValidationError(
+        'Tahun ajaran tujuan berbeda dengan yang dipakai saat analisis. Mulai ulang lalu analisis file lagi dengan tahun ajaran yang benar.',
+      )
     }
 
     const rowByIndex = new Map(entry.rows.map((r) => [r.rowIndex, r]))
 
     for (const sel of selections) {
       if (!rowByIndex.has(sel.rowIndex)) {
-        throw new ValidationError(`Baris ${sel.rowIndex} tidak ditemukan di preview.`)
+        throw new ValidationError(`Baris ${sel.rowIndex + 1} tidak ditemukan di pratinjau. Unggah ulang file.`)
       }
     }
 
@@ -471,7 +521,7 @@ export const naikKelasService = {
         }
 
         if (!siswaId) {
-          errors.push({ rowIndex: row.rowIndex, message: 'Siswa tidak ditemukan dan action bukan buat_baru.' })
+          errors.push({ rowIndex: row.rowIndex, message: 'Siswa tidak ditemukan di data siswa. Pilih tindakan “Buat siswa baru” untuk baris ini.' })
           continue
         }
 
@@ -497,7 +547,7 @@ export const naikKelasService = {
       } catch (err) {
         const msg =
           err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'P2002'
-            ? 'Enrollment sudah ada untuk siswa ini di tahun ajaran yang sama.'
+            ? 'Siswa ini sudah punya kelas di tahun ajaran tujuan. Untuk memindahkannya, pakai “Pindah Rombel” di halaman detail siswa.'
             : err instanceof Error
               ? err.message
               : 'Gagal memproses baris.'

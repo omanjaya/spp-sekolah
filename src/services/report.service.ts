@@ -125,8 +125,17 @@ export interface ImportBatchRow {
 
 const MONTH_LABELS = [
   'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
-  'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des',
+  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
 ]
+
+/**
+ * "Sekarang" menurut jam dinding WITA (UTC+8), dikembalikan sebagai Date yang
+ * komponen UTC-nya adalah waktu WITA. Dipakai untuk menentukan bulan berjalan:
+ * tanpa ini, antara 00.00–08.00 WITA tanggal 1 laporan masih memakai bulan lalu.
+ */
+function nowWita(): Date {
+  return new Date(Date.now() + 8 * 60 * 60 * 1000)
+}
 
 function monthLabel(month: number): string {
   return MONTH_LABELS[month - 1] ?? String(month)
@@ -165,7 +174,7 @@ export const reportService = {
       ? await tahunAjaranRepo.findById(tahunAjaranId)
       : await tahunAjaranRepo.findActive()
 
-    const now = new Date()
+    const now = nowWita()
     const currentYear = now.getUTCFullYear()
     const currentMonth = now.getUTCMonth() + 1
     const prevMonthDate = new Date(Date.UTC(currentYear, currentMonth - 2, 1))
@@ -330,15 +339,33 @@ export const reportService = {
     return result.rows
   },
 
+  /** Sama dengan `getTunggakan`, plus jumlah siswa sebenarnya sebelum dipotong `limit`. */
+  async getTunggakanWithTotal(
+    filter: TunggakanFilter = {},
+    limit = 500,
+  ): Promise<{ rows: TunggakanRow[]; total: number }> {
+    const ta = await tahunAjaranRepo.findActive()
+    const result = await this._computeTunggakan(filter, ta?.id, limit)
+    return { rows: result.rows, total: result.totalSiswa }
+  },
+
   /**
    * Breakdown pemasukan untuk sebuah periode (year/month). Kalau month tidak
    * diberikan, agregasi per tahun; kalau year juga tidak → series 12 bulan
    * dengan breakdown kosong.
    */
   async getPemasukan(filter: PemasukanFilter = {}): Promise<PemasukanResult> {
-    const now = new Date()
-    const endYear = now.getUTCFullYear()
-    const endMonth = now.getUTCMonth() + 1
+    // Grafik 12 bulan mengikuti filter: berakhir di bulan yang dipilih, atau
+    // Desember tahun yang dipilih (dibatasi bulan berjalan), atau bulan berjalan.
+    const now = nowWita()
+    const nowYear = now.getUTCFullYear()
+    const nowMonth = now.getUTCMonth() + 1
+    let endYear = nowYear
+    let endMonth = nowMonth
+    if (filter.year !== undefined) {
+      endYear = filter.year
+      endMonth = filter.month ?? (filter.year < nowYear ? 12 : filter.year === nowYear ? nowMonth : 12)
+    }
 
     const where: Prisma.PembayaranWhereInput = { statusBayar: 'TERBAYAR' }
     if (filter.year !== undefined) where.periodYear = filter.year
@@ -441,7 +468,7 @@ export const reportService = {
     // Range bulan aktif untuk perhitungan kolektibilitas.
     // Jika tahun ajaran aktif: dari tanggalMulai sampai min(now, tanggalAkhir).
     // Else: 12 bulan terakhir.
-    const now = new Date()
+    const now = nowWita()
     const end = ta?.tanggalAkhir && ta.tanggalAkhir < now ? ta.tanggalAkhir : now
     const start = ta?.tanggalMulai ?? new Date(Date.UTC(end.getUTCFullYear() - 1, end.getUTCMonth(), 1))
 
@@ -508,7 +535,7 @@ export const reportService = {
       ? await tahunAjaranRepo.findById(tahunAjaranId)
       : await tahunAjaranRepo.findActive()
 
-    const now = new Date()
+    const now = nowWita()
     const end = ta?.tanggalAkhir && ta.tanggalAkhir < now ? ta.tanggalAkhir : now
     const start = ta?.tanggalMulai ?? new Date(Date.UTC(end.getUTCFullYear() - 1, end.getUTCMonth(), 1))
 

@@ -5,7 +5,9 @@ import { useMemo, useState } from 'react';
 
 import { SiswaCombobox } from '@/components/combobox/siswa-combobox';
 import { FormFieldWrapper } from '@/components/forms/form-field-wrapper';
-import { CurrencyInput, formatRupiah } from '@/components/inputs/currency-input';
+import { CurrencyInput } from '@/components/inputs/currency-input';
+import { useTahunAjaranList } from '@/hooks/use-tahun-ajaran';
+import { formatRupiah, hariIniWita } from '@/lib/format';
 import {
   MonthRangePicker,
   countMonthsInRange,
@@ -37,13 +39,8 @@ export interface PelunasanFormProps {
   defaultNominalBulanan?: number;
 }
 
-function todayIso(): string {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
+/** Dipakai hanya bila nominal tahun ajaran aktif belum termuat. */
+const NOMINAL_CADANGAN = 350_000;
 
 /**
  * Pelunasan form — catat pembayaran lunas sekaligus untuk rentang bulan.
@@ -53,12 +50,18 @@ export function PelunasanForm({
   onSubmit,
   isSubmitting,
   onCancel,
-  defaultNominalBulanan = 350_000,
+  defaultNominalBulanan: nominalProp,
 }: PelunasanFormProps) {
+  // Nominal per bulan: prop → tahun ajaran aktif → cadangan.
+  const { data: tahunAjaranList } = useTahunAjaranList();
+  const nominalAktif = Number(tahunAjaranList?.find((ta) => ta.isActive)?.nominalSppDefault);
+  const defaultNominalBulanan =
+    nominalProp ?? (Number.isFinite(nominalAktif) && nominalAktif > 0 ? nominalAktif : NOMINAL_CADANGAN);
+
   const [siswaId, setSiswaId] = useState<string>('');
   const [range, setRange] = useState<MonthRangeValue | null>(null);
   const [nominalTotal, setNominalTotal] = useState<number | null>(null);
-  const [tanggalLunas, setTanggalLunas] = useState<string>(todayIso());
+  const [tanggalLunas, setTanggalLunas] = useState<string>(hariIniWita());
   const [noBukti, setNoBukti] = useState<string>('');
   const [metodeLabel, setMetodeLabel] = useState<string>('Tunai');
   const [catatan, setCatatan] = useState<string>('');
@@ -82,6 +85,7 @@ export function PelunasanForm({
       next.nominalTotal = 'Nominal total harus lebih dari 0.';
     }
     if (!tanggalLunas) next.tanggalLunas = 'Tanggal lunas wajib diisi.';
+    else if (tanggalLunas > hariIniWita()) next.tanggalLunas = 'Tanggal lunas tidak boleh di masa depan.';
     setErrors(next);
     return Object.keys(next).length === 0;
   }
@@ -107,7 +111,13 @@ export function PelunasanForm({
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
       <FormFieldWrapper label="Siswa" required error={errors.siswaId}>
-        <SiswaCombobox value={siswaId} onChange={(id) => setSiswaId(id)} />
+        <SiswaCombobox
+          value={siswaId}
+          onChange={(id) => {
+            setSiswaId(id);
+            setErrors((prev) => ({ ...prev, siswaId: '' }));
+          }}
+        />
       </FormFieldWrapper>
 
       <FormFieldWrapper
@@ -124,10 +134,14 @@ export function PelunasanForm({
         required
         hint={
           months > 0
-            ? `Estimasi: ${months} bulan × ${formatRupiah(defaultNominalBulanan)} = ${formatRupiah(
+            ? `Perkiraan: ${months} bulan × ${formatRupiah(defaultNominalBulanan)} = ${formatRupiah(
                 suggestedTotal,
-              )}`
-            : 'Pilih rentang periode untuk estimasi otomatis.'
+              )}${
+                nominalTotal !== null && nominalTotal !== suggestedTotal
+                  ? ' — berbeda dari nominal yang diisi, periksa kembali.'
+                  : ''
+              }`
+            : 'Pilih rentang periode dulu; nominal bisa dihitung otomatis.'
         }
         error={errors.nominalTotal}
       >
@@ -153,14 +167,15 @@ export function PelunasanForm({
         <FormFieldWrapper label="Tanggal lunas" required error={errors.tanggalLunas}>
           <Input
             type="date"
+            max={hariIniWita()}
             value={tanggalLunas}
             onChange={(e) => setTanggalLunas(e.target.value)}
           />
         </FormFieldWrapper>
 
-        <FormFieldWrapper label="Metode pembayaran" hint="Opsional.">
+        <FormFieldWrapper label="Metode pembayaran">
           <Select value={metodeLabel} onValueChange={setMetodeLabel}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Metode pembayaran">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -174,16 +189,16 @@ export function PelunasanForm({
         </FormFieldWrapper>
       </div>
 
-      <FormFieldWrapper label="No. bukti" hint="Opsional. Harus unik jika diisi.">
+      <FormFieldWrapper label="No. bukti" hint="Boleh dikosongkan. Jika diisi, tidak boleh sama dengan pelunasan lain.">
         <Input
           value={noBukti}
           onChange={(e) => setNoBukti(e.target.value)}
-          placeholder="mis. KWT-20240715-001"
+          placeholder="mis. KWT-20261118-001"
           maxLength={64}
         />
       </FormFieldWrapper>
 
-      <FormFieldWrapper label="Catatan" hint="Opsional.">
+      <FormFieldWrapper label="Catatan" hint="Boleh dikosongkan.">
         <Textarea
           value={catatan}
           onChange={(e) => setCatatan(e.target.value)}

@@ -3,13 +3,16 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   FileWarning,
   ShieldQuestion,
   XCircle,
 } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Select,
@@ -27,6 +30,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { formatAngka, formatPeriode as formatPeriodeNama, formatRupiah } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { AnalyzedRow, PreviewCounts, RowStatus } from '@/services/import.service';
 import type { ImportAction } from '@/lib/validators/import.schema';
@@ -45,10 +49,10 @@ type TabKey = 'SEMUA' | RowStatus;
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'SEMUA', label: 'Semua' },
   { key: 'BARU', label: 'Baru' },
-  { key: 'DUPLIKAT_NO_BUKTI', label: 'Duplikat No.Bukti' },
+  { key: 'DUPLIKAT_NO_BUKTI', label: 'Duplikat No. Bukti' },
   { key: 'DUPLIKAT_PERIODE', label: 'Duplikat Periode' },
   { key: 'NIS_TIDAK_DIKENAL', label: 'NIS Tidak Dikenal' },
-  { key: 'INVALID', label: 'Invalid' },
+  { key: 'INVALID', label: 'Tidak Valid' },
 ];
 
 function statusBadge(status: RowStatus): ReactNode {
@@ -62,22 +66,22 @@ function statusBadge(status: RowStatus): ReactNode {
       icon: <CheckCircle2 className="h-3 w-3" aria-hidden="true" />,
     },
     DUPLIKAT_NO_BUKTI: {
-      label: 'Dup. No.Bukti',
+      label: 'Duplikat No. Bukti',
       variant: 'secondary',
       icon: <FileWarning className="h-3 w-3" aria-hidden="true" />,
     },
     DUPLIKAT_PERIODE: {
-      label: 'Dup. Periode',
+      label: 'Duplikat Periode',
       variant: 'warning',
       icon: <AlertTriangle className="h-3 w-3" aria-hidden="true" />,
     },
     NIS_TIDAK_DIKENAL: {
-      label: 'NIS ?',
+      label: 'NIS Tidak Dikenal',
       variant: 'warning',
       icon: <ShieldQuestion className="h-3 w-3" aria-hidden="true" />,
     },
     INVALID: {
-      label: 'Invalid',
+      label: 'Tidak Valid',
       variant: 'destructive',
       icon: <XCircle className="h-3 w-3" aria-hidden="true" />,
     },
@@ -108,11 +112,17 @@ function actionLabel(a: ImportAction): string {
   return a;
 }
 
-const nf = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 });
+/** Baris per halaman — satu Select per baris mahal, jadi jangan render ribuan sekaligus. */
+const PAGE_SIZE = 50;
+
+/** Baris yang tidak boleh dipilih (dikunci juga di server). */
+function isLocked(status: RowStatus): boolean {
+  return status === 'DUPLIKAT_NO_BUKTI' || status === 'INVALID';
+}
 
 function formatPeriode(y: number | null, m: number | null): string {
   if (!y || !m) return '—';
-  return `${y}-${String(m).padStart(2, '0')}`;
+  return formatPeriodeNama(y, m, true);
 }
 
 function formatTanggal(iso: string | null): string {
@@ -132,11 +142,24 @@ export function ImportPreviewTable({
   onSelectionsChange,
 }: ImportPreviewTableProps) {
   const [activeTab, setActiveTab] = useState<TabKey>('SEMUA');
+  const [page, setPage] = useState(1);
 
   const filtered = useMemo(() => {
     if (activeTab === 'SEMUA') return rows;
     return rows.filter((r) => r.status === activeTab);
   }, [rows, activeTab]);
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const pageRows = useMemo(
+    () => filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [filtered, currentPage],
+  );
+
+  // Ganti tab / ganti file → kembali ke halaman pertama.
+  useEffect(() => {
+    setPage(1);
+  }, [activeTab, rows]);
 
   const countFor = (t: TabKey): number => {
     if (t === 'SEMUA') return rows.length;
@@ -168,6 +191,8 @@ export function ImportPreviewTable({
   const toggleAllFiltered = (checked: boolean) => {
     const next: SelectionState = { ...selections };
     for (const r of filtered) {
+      // Baris terkunci (duplikat no. bukti / tidak valid) tidak pernah ikut terpilih.
+      if (isLocked(r.status)) continue;
       const current = next[r.rowIndex];
       const actions = availableActions(r.status);
       const action: ImportAction = current?.action ?? (actions[0] ?? 'skip');
@@ -176,30 +201,33 @@ export function ImportPreviewTable({
     onSelectionsChange(next);
   };
 
-  const allFilteredSelected =
-    filtered.length > 0 && filtered.every((r) => selections[r.rowIndex]?.selected === true);
+  const selectable = useMemo(() => filtered.filter((r) => !isLocked(r.status)), [filtered]);
+  const selectedInFilter = selectable.filter((r) => selections[r.rowIndex]?.selected === true).length;
+  const allFilteredSelected = selectable.length > 0 && selectedInFilter === selectable.length;
+  const someFilteredSelected = selectedInFilter > 0 && !allFilteredSelected;
 
   return (
     <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as TabKey)}>
       <TabsList className="flex w-full flex-wrap gap-1 bg-slate-100 p-1">
         {TABS.map((t) => (
           <TabsTrigger key={t.key} value={t.key} className="text-xs">
-            {t.label} ({nf.format(countFor(t.key))})
+            {t.label} ({formatAngka(countFor(t.key))})
           </TabsTrigger>
         ))}
       </TabsList>
 
       {TABS.map((t) => (
         <TabsContent key={t.key} value={t.key} className="space-y-2">
-          <div className="overflow-hidden rounded-md border border-slate-200 bg-white">
+          <div className="max-h-[70vh] overflow-auto rounded-md border border-slate-200 bg-white">
             <Table>
               <TableHeader>
                 <TableRow className="bg-slate-50/60">
                   <TableHead className="w-10">
                     <Checkbox
-                      aria-label="Pilih semua"
-                      checked={allFilteredSelected}
+                      aria-label={`Pilih semua baris yang bisa dipilih di tab ${t.label}`}
+                      checked={allFilteredSelected ? true : someFilteredSelected ? 'indeterminate' : false}
                       onCheckedChange={(v) => toggleAllFiltered(v === true)}
+                      disabled={selectable.length === 0}
                     />
                   </TableHead>
                   <TableHead className="w-32">Status</TableHead>
@@ -220,19 +248,19 @@ export function ImportPreviewTable({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filtered.map((row) => {
+                  pageRows.map((row) => {
                     const sel = selections[row.rowIndex];
                     const actions = availableActions(row.status);
                     const currentAction: ImportAction =
                       sel?.action ?? row.defaultAction ?? (actions[0] ?? 'skip');
                     return (
-                      <TableRow key={row.rowIndex} className={cn(row.status === 'INVALID' && 'bg-red-50/40')}>
+                      <TableRow key={row.rowIndex} className={cn(row.status === 'INVALID' && 'bg-destructive/5')}>
                         <TableCell>
                           <Checkbox
                             aria-label={`Pilih baris ${row.rowIndex + 1}`}
-                            checked={sel?.selected ?? false}
+                            checked={isLocked(row.status) ? false : (sel?.selected ?? false)}
                             onCheckedChange={(v) => toggleRow(row, v === true)}
-                            disabled={row.status === 'DUPLIKAT_NO_BUKTI' || row.status === 'INVALID'}
+                            disabled={isLocked(row.status)}
                           />
                         </TableCell>
                         <TableCell>
@@ -249,11 +277,11 @@ export function ImportPreviewTable({
                         </TableCell>
                         <TableCell className="font-mono text-xs">{row.nis}</TableCell>
                         <TableCell>{row.nama || '—'}</TableCell>
-                        <TableCell className="font-mono text-xs">
+                        <TableCell className="whitespace-nowrap text-xs">
                           {formatPeriode(row.periodYear, row.periodMonth)}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs">
-                          Rp {nf.format(row.amount)}
+                        <TableCell className="whitespace-nowrap text-right font-mono text-xs tabular-nums">
+                          {formatRupiah(row.amount)}
                         </TableCell>
                         <TableCell className="text-xs">{formatTanggal(row.tanggalTransaksi)}</TableCell>
                         <TableCell className="font-mono text-xs">{row.noBukti || '—'}</TableCell>
@@ -263,7 +291,10 @@ export function ImportPreviewTable({
                             onValueChange={(v) => setRowAction(row, v as ImportAction)}
                             disabled={actions.length <= 1}
                           >
-                            <SelectTrigger className="h-8 text-xs">
+                            <SelectTrigger
+                              className="h-8 text-xs"
+                              aria-label={`Tindakan untuk baris ${row.rowIndex + 1}`}
+                            >
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -281,6 +312,44 @@ export function ImportPreviewTable({
                 )}
               </TableBody>
             </Table>
+          </div>
+          <div className="flex flex-col gap-2 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+            <span>
+              {filtered.length === 0
+                ? 'Tidak ada baris'
+                : `Baris ${formatAngka((currentPage - 1) * PAGE_SIZE + 1)}–${formatAngka(
+                    Math.min(currentPage * PAGE_SIZE, filtered.length),
+                  )} dari ${formatAngka(filtered.length)} · ${formatAngka(selectedInFilter)} dipilih`}
+            </span>
+            {pageCount > 1 ? (
+              <div className="flex items-center gap-2">
+                <span>
+                  Halaman {currentPage} dari {pageCount}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 w-8 p-0"
+                  onClick={() => setPage(currentPage - 1)}
+                  disabled={currentPage <= 1}
+                  aria-label="Halaman sebelumnya"
+                >
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 w-8 p-0"
+                  onClick={() => setPage(currentPage + 1)}
+                  disabled={currentPage >= pageCount}
+                  aria-label="Halaman berikutnya"
+                >
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
+            ) : null}
           </div>
         </TabsContent>
       ))}

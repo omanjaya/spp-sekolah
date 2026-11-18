@@ -70,6 +70,11 @@ export function ExcelUploader({
         role="button"
         tabIndex={disabled ? -1 : 0}
         aria-disabled={disabled}
+        aria-label={
+          file
+            ? `File terpilih: ${file.name}. Tekan Enter untuk mengganti file.`
+            : 'Pilih file Excel untuk diunggah'
+        }
         onClick={() => !disabled && inputRef.current?.click()}
         onKeyDown={(e) => {
           if (disabled) return;
@@ -112,14 +117,20 @@ export function ExcelUploader({
           type="file"
           accept={ACCEPTED}
           className="sr-only"
-          onChange={(e) => pick(e.target.files?.[0] ?? null)}
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(e) => {
+            pick(e.target.files?.[0] ?? null);
+            // Kosongkan supaya file yang sama bisa dipilih ulang setelah diperbaiki.
+            e.target.value = '';
+          }}
           disabled={disabled}
         />
 
         {file ? (
           <div className="flex w-full items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-md bg-emerald-50 text-emerald-700">
+              <div className="flex h-10 w-10 items-center justify-center rounded-md bg-success/10 text-success">
                 <FileSpreadsheet className="h-5 w-5" aria-hidden="true" />
               </div>
               <div className="text-left">
@@ -136,7 +147,8 @@ export function ExcelUploader({
                 pick(null);
               }}
               disabled={disabled}
-              aria-label="Hapus file"
+              aria-label={`Batalkan pilihan file ${file.name}`}
+              title="Batalkan pilihan file"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </Button>
@@ -151,14 +163,18 @@ export function ExcelUploader({
                 Seret file Excel ke sini atau klik untuk memilih
               </p>
               <p className="text-xs text-slate-500">
-                Terima .xlsx / .xls, maks {formatBytes(maxBytes)}.
+                Menerima .xlsx / .xls, maksimum {formatBytes(maxBytes)}.
               </p>
             </div>
           </>
         )}
       </div>
 
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

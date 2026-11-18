@@ -80,6 +80,14 @@ export const refundService = {
 
     const where: Prisma.RefundWhereInput = { deletedAt: null }
     if (filter.siswaId) where.siswaId = filter.siswaId
+    if (filter.q) {
+      where.siswa = {
+        OR: [
+          { nama: { contains: filter.q, mode: 'insensitive' } },
+          { nis: { startsWith: filter.q } },
+        ],
+      }
+    }
     if (filter.dateFrom ?? filter.dateTo) {
       where.tanggal = {}
       if (filter.dateFrom) (where.tanggal as Prisma.DateTimeFilter).gte = filter.dateFrom

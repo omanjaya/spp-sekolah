@@ -23,9 +23,13 @@ const KEY = {
   detail: (id: string) => ['pembayaran', 'detail', id] as const,
 };
 
-export function usePembayaranList(filter: Partial<PembayaranFilterInput>) {
+export function usePembayaranList(
+  filter: Partial<PembayaranFilterInput>,
+  options: { enabled?: boolean } = {},
+) {
   return useQuery({
     queryKey: KEY.list(filter),
+    enabled: options.enabled ?? true,
     queryFn: async () => {
       const searchParams: Record<string, string | number | undefined> = {};
       for (const [k, v] of Object.entries(filter)) {
@@ -65,7 +69,10 @@ export function useCreatePembayaranManual() {
     mutationFn: (input: PembayaranManualCreateInput) =>
       apiFetch<PembayaranDto>('/api/v1/pembayaran', { method: 'POST', body: input }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['pembayaran', 'list'] });
+      // Luas: daftar, tab pembayaran & matriks di detail siswa, laporan.
+      void qc.invalidateQueries({ queryKey: ['pembayaran'] });
+      void qc.invalidateQueries({ queryKey: ['siswa'] });
+      void qc.invalidateQueries({ queryKey: ['reports'] });
     },
   });
 }
@@ -75,9 +82,8 @@ export function useUpdatePembayaran() {
   return useMutation({
     mutationFn: ({ id, input }: { id: string; input: PembayaranUpdateInput }) =>
       apiFetch<PembayaranDto>(`/api/v1/pembayaran/${id}`, { method: 'PATCH', body: input }),
-    onSuccess: (_, vars) => {
-      void qc.invalidateQueries({ queryKey: ['pembayaran', 'list'] });
-      void qc.invalidateQueries({ queryKey: KEY.detail(vars.id) });
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['pembayaran'] });
     },
   });
 }
@@ -88,7 +94,9 @@ export function useCancelPembayaran() {
     mutationFn: ({ id, input }: { id: string; input: PembayaranCancelInput }) =>
       apiFetch<PembayaranDto>(`/api/v1/pembayaran/${id}`, { method: 'DELETE', body: input }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['pembayaran', 'list'] });
+      void qc.invalidateQueries({ queryKey: ['pembayaran'] });
+      void qc.invalidateQueries({ queryKey: ['siswa'] });
+      void qc.invalidateQueries({ queryKey: ['reports'] });
     },
   });
 }

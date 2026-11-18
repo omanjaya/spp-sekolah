@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { MONTH_LABELS, type PeriodCell } from '@/components/pickers/month-range-picker';
+import { NAMA_BULAN_SINGKAT } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 export interface MonthMultiPickerProps {
@@ -24,20 +25,7 @@ export interface MonthMultiPickerProps {
   className?: string;
 }
 
-const MONTH_SHORT = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'Mei',
-  'Jun',
-  'Jul',
-  'Agt',
-  'Sep',
-  'Okt',
-  'Nov',
-  'Des',
-] as const;
+const MONTH_SHORT = NAMA_BULAN_SINGKAT;
 
 function keyOf(year: number, month: number) {
   return `${year}-${month}`;
@@ -57,7 +45,7 @@ export function MonthMultiPicker({
 }: MonthMultiPickerProps) {
   const now = new Date();
   const minY = minYear ?? now.getFullYear() - 3;
-  const maxY = maxYear ?? now.getFullYear() + 3;
+  const maxY = maxYear ?? now.getFullYear() + 4;
   const [currentYear, setCurrentYear] = useState<number>(() => now.getFullYear());
 
   const years = useMemo(() => {
@@ -92,6 +80,35 @@ export function MonthMultiPicker({
   function clearThisYear() {
     onChange(value.filter((p) => p.year !== currentYear));
   }
+
+  /** Juli `currentYear` – Juni tahun berikutnya (satu tahun ajaran). */
+  function selectTahunAjaran() {
+    const wanted: PeriodCell[] = [];
+    for (let m = 7; m <= 12; m++) wanted.push({ year: currentYear, month: m });
+    for (let m = 1; m <= 6; m++) wanted.push({ year: currentYear + 1, month: m });
+    const merged = [...value];
+    for (const p of wanted) {
+      if (!selectedSet.has(keyOf(p.year, p.month))) merged.push(p);
+    }
+    onChange(merged);
+  }
+
+  function clearAll() {
+    onChange([]);
+  }
+
+  /** Ringkasan pilihan per tahun — supaya bulan di tahun lain tetap terlihat. */
+  const perYear = useMemo(() => {
+    const map = new Map<number, number[]>();
+    for (const p of value) {
+      const list = map.get(p.year) ?? [];
+      list.push(p.month);
+      map.set(p.year, list);
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([year, months]) => ({ year, months: months.sort((a, b) => a - b) }));
+  }, [value]);
 
   function goPrev() {
     setCurrentYear((y) => Math.max(minY, y - 1));
@@ -152,7 +169,7 @@ export function MonthMultiPicker({
             disabled={disabled}
             className="h-8 text-xs"
           >
-            Pilih semua
+            Pilih semua {currentYear}
           </Button>
           <Button
             type="button"
@@ -162,9 +179,23 @@ export function MonthMultiPicker({
             disabled={disabled}
             className="h-8 text-xs"
           >
-            Kosongkan
+            Kosongkan {currentYear}
           </Button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={selectTahunAjaran}
+          disabled={disabled || currentYear >= maxY}
+          className="h-7 px-2 text-xs"
+          title={`Centang Juli ${currentYear} sampai Juni ${currentYear + 1}`}
+        >
+          + Satu tahun ajaran (Jul {currentYear} – Jun {currentYear + 1})
+        </Button>
       </div>
 
       <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
@@ -196,8 +227,51 @@ export function MonthMultiPicker({
         })}
       </div>
 
-      <div className="text-xs text-slate-500">
-        Total terpilih: <span className="font-semibold text-slate-900">{value.length}</span> bulan
+      <div className="space-y-1.5 rounded-md border border-slate-200 bg-slate-50/60 p-2 text-xs text-slate-600">
+        <div className="flex items-center justify-between gap-2">
+          <span>
+            Total terpilih:{' '}
+            <span className="font-semibold text-slate-900">{value.length}</span> bulan
+            {perYear.length > 1 ? ` di ${perYear.length} tahun` : ''}
+          </span>
+          {value.length > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={clearAll}
+              disabled={disabled}
+              className="h-6 px-2 text-xs"
+            >
+              Kosongkan semua
+            </Button>
+          ) : null}
+        </div>
+        {perYear.length > 0 ? (
+          <ul className="space-y-1">
+            {perYear.map(({ year, months }) => (
+              <li key={year} className="flex flex-wrap items-baseline gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCurrentYear(year)}
+                  disabled={disabled}
+                  className={cn(
+                    'rounded px-1 font-mono font-semibold underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    year === currentYear ? 'text-slate-900' : 'text-slate-600',
+                  )}
+                  title={`Lihat tahun ${year}`}
+                >
+                  {year}
+                </button>
+                <span>
+                  {months.map((m) => MONTH_SHORT[m - 1]).join(', ')} ({months.length} bulan)
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-slate-500">Belum ada bulan yang dicentang.</p>
+        )}
       </div>
     </div>
   );

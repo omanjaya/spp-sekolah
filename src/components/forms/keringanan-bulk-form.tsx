@@ -4,6 +4,11 @@ import { Loader2, Search, Users2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import { FormFieldWrapper } from '@/components/forms/form-field-wrapper';
+import {
+  AlasanPresetButtons,
+  JENIS_OPTIONS,
+  KeringananCheckWarnings,
+} from '@/components/forms/keringanan-shared';
 import { MonthMultiPicker } from '@/components/pickers/month-multi-picker';
 import type { PeriodCell } from '@/components/pickers/month-range-picker';
 import { Badge } from '@/components/ui/badge';
@@ -27,23 +32,16 @@ import {
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useSiswaSearch, type SiswaSearchItem } from '@/hooks/use-siswa-search';
+import { useKeringananCheck } from '@/hooks/use-keringanan';
 import {
-  JENIS_KERINGANAN,
   type JenisKeringanan,
   type KeringananBulkAssignInput,
 } from '@/lib/validators/keringanan.schema';
 import { cn } from '@/lib/utils';
 
-const JENIS_LABEL: Record<JenisKeringanan, string> = {
-  JUARA: 'Juara Lomba',
-  OSN: 'OSN',
-  JUARA_UMUM: 'Juara Umum',
-  BEASISWA: 'Beasiswa',
-  KELUARGA_TIDAK_MAMPU: 'Keluarga Tidak Mampu',
-  PINDAHAN: 'Pindahan',
-  IJAZAH: 'Ijazah',
-  LAINNYA: 'Lainnya',
-};
+/** Batas server per simpan. */
+const MAX_SISWA = 500;
+const MAX_BULAN = 60;
 
 export interface KeringananBulkFormProps {
   onSubmit: (
@@ -61,8 +59,9 @@ export interface KeringananBulkFormProps {
 export function KeringananBulkForm({ onSubmit, isSubmitting, onCancel }: KeringananBulkFormProps) {
   const [selected, setSelected] = useState<SiswaSearchItem[]>([]);
   const [periods, setPeriods] = useState<PeriodCell[]>([]);
-  const [jenis, setJenis] = useState<JenisKeringanan>('JUARA');
-  const [persentase, setPersentase] = useState<number>(100);
+  // Sengaja kosong: jenis harus dipilih, tidak diam-diam "Juara Lomba".
+  const [jenis, setJenis] = useState<JenisKeringanan | ''>('');
+  const [persentase, setPersentase] = useState<string>('100');
   const [alasan, setAlasan] = useState<string>('');
   const [query, setQuery] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -91,12 +90,33 @@ export function KeringananBulkForm({ onSubmit, isSubmitting, onCancel }: Keringa
   }
 
   const entryCount = selected.length * periods.length;
+  const persenNum = Number(persentase);
+
+  const checkInput = useMemo(
+    () =>
+      selected.length > 0 &&
+      selected.length <= MAX_SISWA &&
+      periods.length > 0 &&
+      periods.length <= MAX_BULAN
+        ? {
+            siswaIds: selected.map((s) => s.id),
+            periods: periods.map((p) => ({ year: p.year, month: p.month })),
+          }
+        : null,
+    [selected, periods],
+  );
+  const check = useKeringananCheck(checkInput);
 
   function validate(): boolean {
     const next: Record<string, string> = {};
     if (selected.length === 0) next.siswa = 'Pilih minimal satu siswa.';
+    else if (selected.length > MAX_SISWA) next.siswa = `Maksimal ${MAX_SISWA} siswa sekali simpan.`;
     if (periods.length === 0) next.periods = 'Pilih minimal satu bulan.';
-    if (persentase < 0 || persentase > 100) next.persentase = 'Persentase harus 0–100.';
+    else if (periods.length > MAX_BULAN)
+      next.periods = `Maksimal ${MAX_BULAN} bulan sekali simpan (terpilih ${periods.length}).`;
+    if (!jenis) next.jenis = 'Pilih jenis keringanan.';
+    if (persentase.trim() === '' || !Number.isInteger(persenNum) || persenNum < 1 || persenNum > 100)
+      next.persentase = 'Isi angka bulat 1–100.';
     setErrors(next);
     return Object.keys(next).length === 0;
   }
@@ -104,12 +124,13 @@ export function KeringananBulkForm({ onSubmit, isSubmitting, onCancel }: Keringa
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!validate()) return;
+    if (!jenis) return;
 
     const payload: KeringananBulkAssignInput = {
       siswaIds: selected.map((s) => s.id),
       periods: periods.map((p) => ({ year: p.year, month: p.month })),
       jenis,
-      persentase,
+      persentase: persenNum,
       alasan: alasan.trim() || undefined,
     };
     await onSubmit(payload, {
@@ -120,12 +141,17 @@ export function KeringananBulkForm({ onSubmit, isSubmitting, onCancel }: Keringa
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
-      <FormFieldWrapper label="Siswa terpilih" required error={errors.siswa}>
+    <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <FormFieldWrapper label="Siswa terpilih" htmlFor="bulk-keringanan-siswa" required error={errors.siswa}>
         <div className="space-y-2">
           <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
             <PopoverTrigger asChild>
-              <Button type="button" variant="outline" className="w-full justify-between font-normal">
+              <Button
+                id="bulk-keringanan-siswa"
+                type="button"
+                variant="outline"
+                className="w-full justify-between font-normal"
+              >
                 <span className="flex items-center gap-2">
                   <Search className="h-4 w-4 text-slate-400" aria-hidden="true" />
                   <span className="text-slate-600">Cari &amp; tambah siswa…</span>
@@ -229,38 +255,63 @@ export function KeringananBulkForm({ onSubmit, isSubmitting, onCancel }: Keringa
       </FormFieldWrapper>
 
       <FormFieldWrapper label="Bulan yang dibebaskan" required error={errors.periods}>
-        <MonthMultiPicker value={periods} onChange={setPeriods} />
+        <MonthMultiPicker value={periods} onChange={setPeriods} disabled={isSubmitting} />
       </FormFieldWrapper>
 
+      <AlasanPresetButtons
+        disabled={isSubmitting}
+        onPick={(p) => {
+          setJenis(p.jenis);
+          setPersentase(String(p.persentase));
+          setAlasan(p.alasan);
+        }}
+      />
+
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormFieldWrapper label="Jenis keringanan" required>
-          <Select value={jenis} onValueChange={(v) => setJenis(v as JenisKeringanan)}>
-            <SelectTrigger>
-              <SelectValue />
+        <FormFieldWrapper
+          label="Jenis keringanan"
+          htmlFor="bulk-keringanan-jenis"
+          required
+          error={errors.jenis}
+        >
+          <Select
+            value={jenis}
+            onValueChange={(v) => setJenis(v as JenisKeringanan)}
+            disabled={isSubmitting}
+          >
+            <SelectTrigger id="bulk-keringanan-jenis" aria-invalid={errors.jenis ? true : undefined}>
+              <SelectValue placeholder="Pilih jenis…" />
             </SelectTrigger>
             <SelectContent>
-              {JENIS_KERINGANAN.map((j) => (
-                <SelectItem key={j} value={j}>
-                  {JENIS_LABEL[j]}
+              {JENIS_OPTIONS.map((j) => (
+                <SelectItem key={j.value} value={j.value}>
+                  {j.label}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </FormFieldWrapper>
 
-        <FormFieldWrapper label="Persentase (%)" required error={errors.persentase}>
+        <FormFieldWrapper
+          label="Potongan (%)"
+          required
+          hint="100 = bebas penuh. 50 = bayar setengah."
+          error={errors.persentase}
+        >
           <Input
             type="number"
-            min={0}
+            inputMode="numeric"
+            min={1}
             max={100}
             step={1}
             value={persentase}
-            onChange={(e) => setPersentase(Number(e.target.value))}
+            onChange={(e) => setPersentase(e.target.value)}
+            disabled={isSubmitting}
           />
         </FormFieldWrapper>
       </div>
 
-      <FormFieldWrapper label="Alasan / catatan" hint="Opsional. Disimpan untuk setiap entri.">
+      <FormFieldWrapper label="Alasan / catatan" hint="Disarankan diisi. Disimpan sama untuk setiap entri.">
         <Textarea
           value={alasan}
           onChange={(e) => setAlasan(e.target.value)}
@@ -269,12 +320,24 @@ export function KeringananBulkForm({ onSubmit, isSubmitting, onCancel }: Keringa
         />
       </FormFieldWrapper>
 
+      <KeringananCheckWarnings
+        check={check.data}
+        isChecking={check.isFetching && !check.data}
+        isError={check.isError}
+      />
+
       {entryCount > 0 ? (
-        <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-          Akan membuat <span className="font-semibold text-slate-900">{selected.length}</span> siswa
-          × <span className="font-semibold text-slate-900">{periods.length}</span> bulan ={' '}
-          <span className="font-semibold text-slate-900">{entryCount}</span> entri. Data duplikat
-          akan dilewati otomatis.
+        <div
+          className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"
+          role="status"
+        >
+          <span className="font-semibold text-slate-900">{selected.length}</span> siswa ×{' '}
+          <span className="font-semibold text-slate-900">{periods.length}</span> bulan ={' '}
+          <span className="font-semibold text-slate-900">{entryCount}</span> entri
+          {check.data && check.data.existing.length > 0
+            ? `, ${check.data.existing.length} di antaranya sudah ada dan dilewati`
+            : ''}
+          . Bulan yang sudah punya keringanan tidak ditimpa.
         </div>
       ) : null}
 
@@ -286,7 +349,7 @@ export function KeringananBulkForm({ onSubmit, isSubmitting, onCancel }: Keringa
         ) : null}
         <Button type="submit" disabled={isSubmitting}>
           {isSubmitting ? <Loader2 className="mr-1 h-4 w-4 animate-spin" aria-hidden="true" /> : null}
-          Jalankan bulk assign
+          Simpan untuk semua siswa terpilih
         </Button>
       </div>
     </form>

@@ -21,13 +21,17 @@ import {
   type UserCreateInput,
   type UserUpdateInput,
 } from '@/lib/validators/user.schema';
+import { PasswordInput, PETUNJUK_KATA_SANDI } from '@/components/forms/password-input';
+import { ROLE_LABEL } from '@/lib/format';
 import type { Role } from '@/types/domain';
 
-const ROLE_LABEL: Record<Role, string> = {
-  SUPER_ADMIN: 'Super Admin',
-  BENDAHARA: 'Bendahara',
-  TU: 'Tata Usaha',
-  VIEWER: 'Viewer',
+const ROLE_OPTIONS: Role[] = ['SUPER_ADMIN', 'BENDAHARA', 'TU', 'VIEWER'];
+
+const ROLE_KETERANGAN: Record<Role, string> = {
+  SUPER_ADMIN: 'Akses penuh, termasuk pengguna, keringanan, refund, dan backup.',
+  BENDAHARA: 'Input dan import pembayaran, kwitansi, laporan.',
+  TU: 'Data siswa, rombel, dan tagihan; melihat laporan.',
+  VIEWER: 'Hanya melihat data dan laporan.',
 };
 
 export interface UserFormProps {
@@ -37,6 +41,12 @@ export interface UserFormProps {
   onCancel?: () => void;
   submitLabel?: string;
   isSubmitting?: boolean;
+  /**
+   * Alasan role & status dikunci (mis. sedang mengedit akun sendiri atau
+   * Super Admin terakhir). Kalau diisi, kedua kontrol dinonaktifkan dan
+   * alasannya ditampilkan.
+   */
+  lockRoleAndStatusReason?: string;
 }
 
 export function UserForm({
@@ -46,7 +56,9 @@ export function UserForm({
   onCancel,
   submitLabel,
   isSubmitting,
+  lockRoleAndStatusReason,
 }: UserFormProps) {
+  const locked = !!lockRoleAndStatusReason;
   const schema = mode === 'create' ? userCreateSchema : userUpdateSchema;
 
   const form = useForm<UserCreateInput & Partial<UserUpdateInput>>({
@@ -75,24 +87,31 @@ export function UserForm({
   return (
     <form onSubmit={handleSubmit(async (v) => onSubmit(v))} className="space-y-4">
       <FormFieldWrapper label="Email" required error={errors.email?.message}>
-        <Input type="email" {...register('email')} autoComplete="off" />
+        <Input type="email" {...register('email')} autoComplete="off" spellCheck={false} />
       </FormFieldWrapper>
 
       <FormFieldWrapper label="Nama" required error={errors.nama?.message}>
-        <Input {...register('nama')} />
+        <Input {...register('nama')} autoComplete="off" />
       </FormFieldWrapper>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormFieldWrapper label="Role" required error={errors.role?.message}>
+        <FormFieldWrapper
+          label="Hak akses"
+          htmlFor="user-role"
+          required
+          hint={ROLE_KETERANGAN[(role ?? 'BENDAHARA') as Role]}
+          error={errors.role?.message}
+        >
           <Select
             value={role ?? 'BENDAHARA'}
             onValueChange={(v) => setValue('role', v as Role, { shouldDirty: true })}
+            disabled={locked}
           >
-            <SelectTrigger>
+            <SelectTrigger id="user-role">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {(Object.keys(ROLE_LABEL) as Role[]).map((r) => (
+              {ROLE_OPTIONS.map((r) => (
                 <SelectItem key={r} value={r}>
                   {ROLE_LABEL[r]}
                 </SelectItem>
@@ -100,25 +119,39 @@ export function UserForm({
             </SelectContent>
           </Select>
         </FormFieldWrapper>
-        <FormFieldWrapper label="Status">
+        <div className="space-y-2">
+          <label htmlFor="user-aktif" className="text-sm font-medium leading-none">
+            Status akun
+          </label>
           <div className="flex items-center gap-3 rounded-md border border-slate-200 px-3 py-2">
             <Switch
+              id="user-aktif"
               checked={!!isActive}
               onCheckedChange={(v) => setValue('isActive', v, { shouldDirty: true })}
+              disabled={locked}
+              aria-describedby="user-aktif-ket"
             />
-            <span className="text-sm text-slate-700">{isActive ? 'Aktif' : 'Nonaktif'}</span>
+            <span id="user-aktif-ket" className="text-sm text-slate-700">
+              {isActive ? 'Aktif — bisa masuk' : 'Nonaktif — tidak bisa masuk'}
+            </span>
           </div>
-        </FormFieldWrapper>
+        </div>
       </div>
+
+      {locked ? (
+        <p className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          {lockRoleAndStatusReason}
+        </p>
+      ) : null}
 
       {mode === 'create' ? (
         <FormFieldWrapper
           label="Kata sandi"
           required
-          hint="Minimal 10 karakter, mengandung huruf kapital, kecil, dan angka."
+          hint={PETUNJUK_KATA_SANDI}
           error={errors.password?.message}
         >
-          <Input type="password" autoComplete="new-password" {...register('password')} />
+          <PasswordInput autoComplete="new-password" {...register('password')} />
         </FormFieldWrapper>
       ) : null}
 

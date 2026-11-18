@@ -53,7 +53,20 @@ export function useDeleteUser() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) =>
-      apiFetch<{ id: string }>(`/api/v1/users/${id}`, { method: 'DELETE' }),
+      apiFetch<{ id: string; deleted: boolean; deactivated: boolean }>(`/api/v1/users/${id}`, {
+        method: 'DELETE',
+      }),
+    // Selalu muat ulang daftar, juga saat gagal, supaya status di tabel tidak basi.
+    onSettled: () => qc.invalidateQueries({ queryKey: userKeys.all }),
+  });
+}
+
+/** Ubah nama akun sendiri (semua role). */
+export function useUpdateOwnProfile() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, nama }: { id: string; nama: string }) =>
+      apiFetch<UserDTO>(`/api/v1/users/${id}`, { method: 'PATCH', body: { nama } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: userKeys.all }),
   });
 }

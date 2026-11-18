@@ -50,13 +50,23 @@ export const auditService = {
     if (filter.entity) where.entity = { equals: filter.entity }
     if (filter.dateFrom || filter.dateTo) {
       const createdAt: Prisma.DateTimeFilter = {}
+      // Filter tanggal `YYYY-MM-DD` berarti hari kalender WITA (UTC+8):
+      // dari 00.00 WITA tanggal awal s.d. 23.59.59 WITA tanggal akhir.
+      // String ber-jam (ISO lengkap) tetap dipakai apa adanya.
+      const parseBound = (value: string, endOfDay: boolean): Date | null => {
+        const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value)
+        const d = dateOnly
+          ? new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+08:00`)
+          : new Date(value)
+        return Number.isNaN(d.getTime()) ? null : d
+      }
       if (filter.dateFrom) {
-        const d = new Date(filter.dateFrom)
-        if (!Number.isNaN(d.getTime())) createdAt.gte = d
+        const d = parseBound(filter.dateFrom, false)
+        if (d) createdAt.gte = d
       }
       if (filter.dateTo) {
-        const d = new Date(filter.dateTo)
-        if (!Number.isNaN(d.getTime())) createdAt.lte = d
+        const d = parseBound(filter.dateTo, true)
+        if (d) createdAt.lte = d
       }
       if (Object.keys(createdAt).length > 0) where.createdAt = createdAt
     }

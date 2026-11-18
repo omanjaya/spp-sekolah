@@ -49,6 +49,27 @@ export function useRombelList(filter: Partial<RombelFilterInput> = {}) {
   });
 }
 
+/**
+ * Semua rombel sesuai filter, digabung dari beberapa halaman (server
+ * membatasi 100 per permintaan) — supaya daftar tidak terpotong diam-diam.
+ */
+export function useRombelListAll(filter: Partial<Omit<RombelFilterInput, 'page' | 'limit'>> = {}) {
+  return useQuery({
+    queryKey: ['rombel', 'list-all', filter] as const,
+    queryFn: async (): Promise<ListResponse> => {
+      const limit = 100;
+      const first = await fetchList({ ...filter, page: 1, limit });
+      const items = [...first.items];
+      const pages = Math.min(Math.ceil(first.total / limit), 20);
+      for (let page = 2; page <= pages; page++) {
+        const next = await fetchList({ ...filter, page, limit });
+        items.push(...next.items);
+      }
+      return { items, total: first.total, page: 1, limit: items.length };
+    },
+  });
+}
+
 export function useRombelDetail(id: string | null | undefined) {
   return useQuery({
     queryKey: rombelKeys.detail(id ?? ''),

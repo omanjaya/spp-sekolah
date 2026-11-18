@@ -13,7 +13,6 @@ import {
   Minus,
   PercentSquare,
   TrendingUp,
-  TriangleAlert,
   Upload,
   Users,
 } from 'lucide-react';
@@ -29,21 +28,25 @@ const LineChart = dynamic(
 import { TunggakanTable } from '@/components/tables/tunggakan-table';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ErrorState, errorMessage } from '@/components/feedback/error-state';
+import { labelAksiAudit } from '@/components/tables/audit-log-table';
 import { useSummary } from '@/hooks/use-reports';
+import { formatAngka, formatPeriode, formatRupiah, periodeSekarangWita } from '@/lib/format';
 import { cn } from '@/lib/utils';
-
-const rupiahFormatter = new Intl.NumberFormat('id-ID', {
-  style: 'currency',
-  currency: 'IDR',
-  maximumFractionDigits: 0,
-});
-
-const numberFormatter = new Intl.NumberFormat('id-ID');
 
 const percentFormatter = new Intl.NumberFormat('id-ID', {
   style: 'percent',
   maximumFractionDigits: 1,
 });
+
+const STATUS_IMPORT_LABEL: Record<string, string> = {
+  COMPLETED: 'Selesai',
+  PARTIAL: 'Sebagian gagal',
+  FAILED: 'Gagal',
+  PENDING: 'Menunggu',
+  PROCESSING: 'Sedang diproses',
+  ROLLED_BACK: 'Dibatalkan',
+};
 
 function formatDeltaLabel(delta: number): { icon: typeof ArrowUpRight; tone: string; text: string } {
   if (!Number.isFinite(delta)) return { icon: Minus, tone: 'text-slate-500', text: '—' };
@@ -57,7 +60,7 @@ function formatDeltaLabel(delta: number): { icon: typeof ArrowUpRight; tone: str
   if (delta < 0) {
     return {
       icon: ArrowDownRight,
-      tone: 'text-red-700',
+      tone: 'text-destructive',
       text: `${delta.toFixed(1)}% vs bulan lalu`,
     };
   }
@@ -65,11 +68,15 @@ function formatDeltaLabel(delta: number): { icon: typeof ArrowUpRight; tone: str
 }
 
 export default function DashboardPage() {
-  const { data: summary, isLoading, error } = useSummary();
+  const { data: summary, isLoading, isError, error, refetch, isFetching } = useSummary();
+  const sekarang = periodeSekarangWita();
+  const bulanIniLabel = formatPeriode(sekarang.year, sekarang.month);
 
   const tahunAjaranSubtitle = summary?.tahunAjaran
     ? `Tahun Ajaran ${summary.tahunAjaran.kode}`
-    : 'Belum ada tahun ajaran aktif.';
+    : isLoading
+      ? 'Memuat…'
+      : 'Belum ada tahun ajaran aktif — atur di Pengaturan › Tahun Ajaran.';
 
   const delta = summary ? formatDeltaLabel(summary.deltaPemasukan) : null;
   const DeltaIcon = delta?.icon ?? Minus;
@@ -89,9 +96,10 @@ export default function DashboardPage() {
       id: `import-${b.id}`,
       icon: Upload,
       title: b.fileName,
-      description: `${b.successCount} baru · ${b.duplicateCount} duplikat · ${b.errorCount} error`,
+      description: `${b.successCount} baru · ${b.duplicateCount} duplikat · ${b.errorCount} gagal`,
       timestamp: b.uploadedAt,
       meta: b.uploadedBy,
+      statusLabel: `Import: ${STATUS_IMPORT_LABEL[b.status] ?? b.status}`,
       tone:
         b.status === 'COMPLETED'
           ? 'success'
@@ -104,8 +112,8 @@ export default function DashboardPage() {
     ...(summary?.recentExports ?? []).map<ActivityItem>((e) => ({
       id: `export-${e.id}`,
       icon: Download,
-      title: e.action.replace(/^EXPORT_/, 'Ekspor '),
-      description: e.entity ? `${e.entity}${e.entityId ? ` · ${e.entityId}` : ''}` : undefined,
+      title: labelAksiAudit(e.action),
+      description: undefined,
       timestamp: e.createdAt,
       meta: e.userNama,
       tone: 'default',
@@ -118,15 +126,15 @@ export default function DashboardPage() {
     <div className="space-y-6">
       <PageHeader title="Ringkasan" description={tahunAjaranSubtitle} />
 
-      {error ? (
-        <Card className="border-red-200 bg-red-50/60">
-          <CardContent className="flex items-center gap-3 p-4 text-sm text-red-700">
-            <TriangleAlert className="h-4 w-4" aria-hidden="true" />
-            Gagal memuat ringkasan dashboard. Silakan muat ulang halaman.
-          </CardContent>
-        </Card>
-      ) : null}
-
+      {isError ? (
+        <ErrorState
+          title="Ringkasan gagal dimuat"
+          message={errorMessage(error)}
+          onRetry={() => void refetch()}
+          isRetrying={isFetching}
+        />
+      ) : (
+        <>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {isLoading || !summary ? (
           <>
@@ -139,52 +147,72 @@ export default function DashboardPage() {
         ) : (
           <>
             <StatCard
-              label="Pemasukan Bulan Ini"
-              value={rupiahFormatter.format(summary.pemasukanBulanIni)}
+              label={`Pemasukan tagihan ${bulanIniLabel}`}
+              value={formatRupiah(summary.pemasukanBulanIni)}
               hint={
-                <span className={cn('inline-flex items-center gap-1 text-xs', delta?.tone)}>
-                  <DeltaIcon className="h-3 w-3" aria-hidden="true" />
-                  {delta?.text}
+                <span className="space-y-0.5">
+                  <span className={cn('flex items-center gap-1 text-xs', delta?.tone)}>
+                    <DeltaIcon className="h-3 w-3" aria-hidden="true" />
+                    {delta?.text}
+                  </span>
+                  <span className="block">
+                    Pembayaran untuk tagihan bulan ini, kapan pun dibayar.
+                  </span>
                 </span>
               }
               icon={CreditCard}
             />
             <StatCard
               label="Siswa Aktif"
-              value={numberFormatter.format(summary.siswaAktif)}
-              hint="Status AKTIF di master data"
+              value={`${formatAngka(summary.siswaAktif)} siswa`}
+              hint="Berstatus Aktif di Data Siswa."
               icon={Users}
             />
-            <StatCard
-              label="Tunggakan > 1 Bulan"
-              value={numberFormatter.format(summary.tunggakanSiswa)}
-              hint="Berdasarkan periode berjalan"
-              icon={CalendarDays}
-              tone={tunggakanTone}
-            />
+            <Link
+              href="/laporan/tunggakan"
+              className="group block h-full rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <StatCard
+                className="h-full transition-shadow group-hover:shadow-md"
+                label="Menunggak 2 bulan atau lebih"
+                value={`${formatAngka(summary.tunggakanSiswa)} siswa`}
+                hint={`Dihitung dari awal tahun ajaran sampai ${bulanIniLabel}. Buka laporan →`}
+                icon={CalendarDays}
+                tone={tunggakanTone}
+                statusLabel={summary.tunggakanSiswa > 0 ? 'Perlu perhatian' : 'Tidak ada'}
+              />
+            </Link>
             <StatCard
               label="Kolektibilitas"
               value={percentFormatter.format(summary.kolektibilitas / 100)}
-              hint="Dibayar / ditagih pada tahun ajaran aktif"
+              hint="Uang masuk ÷ tagihan tahun ajaran aktif s.d. bulan ini. Bulan dengan keringanan 100% tidak ditagih."
               icon={PercentSquare}
               tone={kolektibilitasTone}
+              statusLabel={
+                summary.kolektibilitas >= 90
+                  ? 'Baik'
+                  : summary.kolektibilitas >= 70
+                    ? 'Cukup'
+                    : 'Rendah'
+              }
             />
             <Link
               href="/rekonsiliasi?duplikat=true"
-              aria-label="Lihat detail duplikat bayar"
-              className="group block h-full"
+              className="group block h-full rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <StatCard
                 className="h-full transition-shadow group-hover:shadow-md"
                 label="Duplikat Bayar"
-                value={numberFormatter.format(summary.duplikatBayar.transaksi)}
+                value={`${formatAngka(summary.duplikatBayar.transaksi)} transaksi`}
                 hint={
-                  <span className="text-xs text-slate-500">
-                    {summary.duplikatBayar.siswa} siswa · {rupiahFormatter.format(summary.duplikatBayar.totalNominal)}
+                  <span>
+                    {formatAngka(summary.duplikatBayar.siswa)} siswa ·{' '}
+                    {formatRupiah(summary.duplikatBayar.totalNominal)}. Lihat rincian →
                   </span>
                 }
                 icon={CopyCheck}
                 tone={summary.duplikatBayar.transaksi > 0 ? 'warning' : 'default'}
+                statusLabel={summary.duplikatBayar.transaksi > 0 ? 'Perlu dicek' : undefined}
               />
             </Link>
           </>
@@ -199,7 +227,7 @@ export default function DashboardPage() {
               <CardTitle className="text-base font-semibold">Pemasukan 12 Bulan Terakhir</CardTitle>
             </div>
             <CardDescription>
-              Total pembayaran TERBAYAR per bulan (berdasarkan periode tagihan).
+              Total pembayaran yang sah per bulan tagihan (bukan per tanggal bayar).
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-0">
@@ -209,7 +237,7 @@ export default function DashboardPage() {
               <EmptyState
                 icon={FileBarChart}
                 title="Belum ada data pemasukan"
-                description="Import pembayaran terlebih dahulu untuk melihat tren 12 bulan."
+                description="Import pembayaran terlebih dahulu untuk melihat grafik 12 bulan."
               />
             ) : (
               <LineChart
@@ -217,6 +245,7 @@ export default function DashboardPage() {
                 xKey="label"
                 yKey="total"
                 ariaLabel="Pemasukan 12 bulan terakhir"
+                rowLabel={(d) => `${d.label} ${d.year}`}
                 tooltipLabelFormatter={(_label, payload) => {
                   const first = Array.isArray(payload) ? payload[0] : undefined;
                   const datum = (first as { payload?: { year?: number; month?: number; label?: string } } | undefined)
@@ -234,7 +263,7 @@ export default function DashboardPage() {
         <Card className="border-slate-200">
           <CardHeader>
             <CardTitle className="text-base font-semibold">Aktivitas Terakhir</CardTitle>
-            <CardDescription>Import & ekspor terbaru oleh seluruh pengguna.</CardDescription>
+            <CardDescription>Import dan unduhan terbaru oleh semua pengguna.</CardDescription>
           </CardHeader>
           <CardContent className="pt-0">
             {isLoading ? (
@@ -244,7 +273,7 @@ export default function DashboardPage() {
                 <Skeleton className="h-10 w-full" />
               </div>
             ) : (
-              <ActivityFeed items={activityItems} emptyLabel="Belum ada aktivitas import/ekspor." />
+              <ActivityFeed items={activityItems} emptyLabel="Belum ada aktivitas import atau unduhan." />
             )}
           </CardContent>
         </Card>
@@ -253,9 +282,9 @@ export default function DashboardPage() {
       <Card className="border-slate-200">
         <CardHeader className="flex flex-row items-start justify-between gap-4">
           <div className="space-y-1">
-            <CardTitle className="text-base font-semibold">10 Siswa Tunggakan Terlama</CardTitle>
+            <CardTitle className="text-base font-semibold">10 Siswa dengan Tunggakan Terbanyak</CardTitle>
             <CardDescription>
-              Urut berdasarkan jumlah bulan tertunggak pada tahun ajaran aktif.
+              Diurutkan dari jumlah bulan menunggak terbanyak pada tahun ajaran aktif.
             </CardDescription>
           </div>
           <Link
@@ -275,6 +304,8 @@ export default function DashboardPage() {
           />
         </CardContent>
       </Card>
+        </>
+      )}
     </div>
   );
 }

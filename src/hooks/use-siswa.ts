@@ -1,6 +1,6 @@
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/http';
 import type { ApiMeta } from '@/types/api';
 import type { BulkResult, SiswaDTO } from '@/types/domain';
@@ -62,6 +62,8 @@ export function useSiswaList(filter: Partial<SiswaFilterInput> = {}) {
   return useQuery({
     queryKey: siswaKeys.list(filter),
     queryFn: () => fetchList(filter),
+    // Tabel tidak berkedip kosong saat pindah halaman / mengetik pencarian.
+    placeholderData: keepPreviousData,
   });
 }
 

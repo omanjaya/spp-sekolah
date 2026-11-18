@@ -2,6 +2,7 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Loader2 } from 'lucide-react';
+import { useRef } from 'react';
 import { useForm } from 'react-hook-form';
 
 import { FormFieldWrapper } from '@/components/forms/form-field-wrapper';
@@ -34,15 +35,21 @@ export function RombelForm({
   submitLabel = 'Simpan',
   isSubmitting,
 }: RombelFormProps) {
+  const initGrade = defaultValues?.grade ?? 'X';
+  const initNomor = defaultValues?.nomor ?? 1;
+  const initKode = defaultValues?.kode || `${initGrade}.${initNomor}`;
+
   const form = useForm<RombelCreateInput>({
     resolver: zodResolver(rombelCreateSchema),
     defaultValues: {
-      tahunAjaranId: tahunAjaranOptions[0]?.id ?? '',
-      grade: 'X',
-      nomor: 1,
-      kode: '',
+      // Rombel baru: tawarkan tahun ajaran aktif, bukan sekadar yang pertama di daftar.
+      tahunAjaranId:
+        (tahunAjaranOptions.find((t) => t.isActive) ?? tahunAjaranOptions[0])?.id ?? '',
       waliKelas: '',
       ...defaultValues,
+      grade: initGrade,
+      nomor: initNomor,
+      kode: initKode,
     },
   });
 
@@ -58,22 +65,34 @@ export function RombelForm({
   const grade = watch('grade');
   const nomor = watch('nomor');
 
-  // Auto-fill kode bila user belum menulis kode
+  // Kode mengikuti Tingkat + Nomor selama belum diubah manual. Dihitung dari
+  // nilai BARU (bukan state lama) supaya memilih "XI" tidak menghasilkan "X.1".
   const currentKode = watch('kode');
-  function maybeAutoKode() {
-    if (!currentKode || currentKode.length === 0) {
-      setValue('kode', `${grade}.${nomor}`, { shouldDirty: true });
-    }
+  const lastAutoKode = useRef<string>(initKode === `${initGrade}.${initNomor}` ? initKode : '');
+  function syncAutoKode(nextGrade: string, nextNomor: number) {
+    if (!Number.isFinite(nextNomor) || nextNomor < 1) return;
+    const kodeMasihOtomatis = !currentKode || currentKode === lastAutoKode.current;
+    if (!kodeMasihOtomatis) return;
+    const auto = `${nextGrade}.${nextNomor}`;
+    lastAutoKode.current = auto;
+    setValue('kode', auto, { shouldDirty: true, shouldValidate: true });
   }
+  const kodeBedaDariOtomatis =
+    !!currentKode && Number.isFinite(nomor) && currentKode !== `${grade}.${nomor}`;
 
   return (
     <form onSubmit={handleSubmit(async (v) => onSubmit(v))} className="space-y-4">
-      <FormFieldWrapper label="Tahun Ajaran" required error={errors.tahunAjaranId?.message}>
+      <FormFieldWrapper
+        label="Tahun Ajaran"
+        htmlFor="rombel-tahun-ajaran"
+        required
+        error={errors.tahunAjaranId?.message}
+      >
         <Select
           value={tahunAjaranId}
           onValueChange={(v) => setValue('tahunAjaranId', v, { shouldDirty: true })}
         >
-          <SelectTrigger>
+          <SelectTrigger id="rombel-tahun-ajaran">
             <SelectValue placeholder="Pilih tahun ajaran" />
           </SelectTrigger>
           <SelectContent>
@@ -93,15 +112,15 @@ export function RombelForm({
       </FormFieldWrapper>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormFieldWrapper label="Tingkat" required error={errors.grade?.message}>
+        <FormFieldWrapper label="Tingkat" htmlFor="rombel-tingkat" required error={errors.grade?.message}>
           <Select
             value={grade}
             onValueChange={(v) => {
               setValue('grade', v as 'X' | 'XI' | 'XII', { shouldDirty: true });
-              maybeAutoKode();
+              syncAutoKode(v, Number(nomor));
             }}
           >
-            <SelectTrigger>
+            <SelectTrigger id="rombel-tingkat">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -116,7 +135,10 @@ export function RombelForm({
             type="number"
             min={1}
             max={30}
-            {...register('nomor', { valueAsNumber: true, onBlur: maybeAutoKode })}
+            {...register('nomor', {
+              valueAsNumber: true,
+              onChange: (e) => syncAutoKode(grade, Number(e.target.value)),
+            })}
           />
         </FormFieldWrapper>
       </div>
@@ -124,7 +146,11 @@ export function RombelForm({
       <FormFieldWrapper
         label="Kode Rombel"
         required
-        hint="Contoh: XII.4 (harus match kolom Excel asik.bpdbali)"
+        hint={
+          kodeBedaDariOtomatis
+            ? `Kode berbeda dari Tingkat + Nomor (${grade}.${nomor}). Pastikan memang disengaja — kode harus sama dengan kolom kelas di Excel BPD.`
+            : 'Terisi otomatis dari Tingkat + Nomor. Harus sama dengan kolom kelas di Excel BPD (asik.bpdbali), contoh: XII.4.'
+        }
         error={errors.kode?.message}
       >
         <Input {...register('kode')} placeholder="XII.4" className="font-mono" />

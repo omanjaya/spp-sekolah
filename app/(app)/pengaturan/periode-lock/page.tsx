@@ -1,6 +1,6 @@
 'use client';
 
-import { Lock, Loader2, Trash2 } from 'lucide-react';
+import { Lock, LockOpen, Loader2 } from 'lucide-react';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -31,30 +31,16 @@ import {
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FormFieldWrapper } from '@/components/forms/form-field-wrapper';
-import { apiFetch } from '@/lib/http';
-import { HttpError } from '@/lib/http';
+import { ConfirmDialog } from '@/components/feedback/confirm-dialog';
+import { ErrorState, errorMessage } from '@/components/feedback/error-state';
+import { Skeleton } from '@/components/ui/skeleton';
+import { NAMA_BULAN, formatPeriode, formatWaktuWita, periodeSekarangWita } from '@/lib/format';
+import { apiFetch, HttpError } from '@/lib/http';
 import type { PeriodeLockDto } from '@/services/periode-lock.service';
 
-const MONTH_NAMES: Record<number, string> = {
-  1: 'Januari', 2: 'Februari', 3: 'Maret', 4: 'April',
-  5: 'Mei', 6: 'Juni', 7: 'Juli', 8: 'Agustus',
-  9: 'September', 10: 'Oktober', 11: 'November', 12: 'Desember',
-};
-
-const CURRENT_YEAR = new Date().getFullYear();
+const CURRENT_YEAR = periodeSekarangWita().year;
 const YEARS = Array.from({ length: 10 }, (_, i) => CURRENT_YEAR - 5 + i);
 const MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
-
-function formatPeriode(year: number, month: number): string {
-  return `${MONTH_NAMES[month] ?? month} ${year}`;
-}
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString('id-ID', {
-    day: '2-digit', month: 'short', year: 'numeric',
-    hour: '2-digit', minute: '2-digit',
-  });
-}
 
 export default function PeriodeLockPage() {
   const queryClient = useQueryClient();
@@ -63,7 +49,17 @@ export default function PeriodeLockPage() {
   const [selectedMonth, setSelectedMonth] = useState<string>('');
   const [catatan, setCatatan] = useState('');
 
-  const { data: locks, isLoading } = useQuery<PeriodeLockDto[]>({
+  const [pendingLock, setPendingLock] = useState<{ year: number; month: number } | null>(null);
+  const [pendingUnlock, setPendingUnlock] = useState<PeriodeLockDto | null>(null);
+
+  const {
+    data: locks,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    isFetching,
+  } = useQuery<PeriodeLockDto[]>({
     queryKey: ['periode-lock'],
     queryFn: () => apiFetch<PeriodeLockDto[]>('/api/v1/periode-lock'),
   });
@@ -79,6 +75,7 @@ export default function PeriodeLockPage() {
       void queryClient.invalidateQueries({ queryKey: ['periode-lock'] });
       setSelectedMonth('');
       setCatatan('');
+      setPendingLock(null);
     },
     onError: (err) => {
       const msg = err instanceof HttpError ? err.message : 'Gagal mengunci periode.';
@@ -90,8 +87,10 @@ export default function PeriodeLockPage() {
     mutationFn: (yearMonth: string) =>
       apiFetch<{ message: string }>(`/api/v1/periode-lock/${yearMonth}`, { method: 'DELETE' }),
     onSuccess: (_data, yearMonth) => {
-      toast.success(`Periode ${yearMonth} berhasil dibuka.`);
+      const [y, m] = yearMonth.split('-').map(Number);
+      toast.success(`Kunci periode ${y && m ? formatPeriode(y, m) : yearMonth} dibuka.`);
       void queryClient.invalidateQueries({ queryKey: ['periode-lock'] });
+      setPendingUnlock(null);
     },
     onError: (err) => {
       const msg = err instanceof HttpError ? err.message : 'Gagal membuka kunci periode.';
@@ -99,28 +98,40 @@ export default function PeriodeLockPage() {
     },
   });
 
-  function handleLock() {
+  const sudahTerkunci =
+    !!selectedMonth &&
+    !!locks?.some(
+      (l) => l.periodYear === Number(selectedYear) && l.periodMonth === Number(selectedMonth),
+    );
+
+  function askLock() {
     if (!selectedYear || !selectedMonth) {
       toast.error('Pilih tahun dan bulan terlebih dahulu.');
       return;
     }
+    setPendingLock({ year: Number(selectedYear), month: Number(selectedMonth) });
+  }
+
+  function confirmLock() {
+    if (!pendingLock) return;
     lockMutation.mutate({
-      periodYear: Number(selectedYear),
-      periodMonth: Number(selectedMonth),
+      periodYear: pendingLock.year,
+      periodMonth: pendingLock.month,
       catatan: catatan.trim() || undefined,
     });
   }
 
-  function handleUnlock(year: number, month: number) {
-    const mm = String(month).padStart(2, '0');
-    unlockMutation.mutate(`${year}-${mm}`);
+  function confirmUnlock() {
+    if (!pendingUnlock) return;
+    const mm = String(pendingUnlock.periodMonth).padStart(2, '0');
+    unlockMutation.mutate(`${pendingUnlock.periodYear}-${mm}`);
   }
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Kunci Periode"
-        description="Kunci periode akuntansi agar pembayaran tidak bisa ditambah, diubah, atau dibatalkan."
+        description="Kunci bulan tagihan yang sudah ditutup agar pembayarannya tidak bisa ditambah, diubah, atau dibatalkan."
       />
 
       {/* Form kunci periode baru */}
@@ -133,9 +144,9 @@ export default function PeriodeLockPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <FormFieldWrapper label="Tahun">
+            <FormFieldWrapper label="Tahun" htmlFor="lock-tahun">
               <Select value={selectedYear} onValueChange={setSelectedYear}>
-                <SelectTrigger>
+                <SelectTrigger id="lock-tahun">
                   <SelectValue placeholder="Pilih tahun" />
                 </SelectTrigger>
                 <SelectContent>
@@ -148,15 +159,19 @@ export default function PeriodeLockPage() {
               </Select>
             </FormFieldWrapper>
 
-            <FormFieldWrapper label="Bulan">
+            <FormFieldWrapper
+              label="Bulan"
+              htmlFor="lock-bulan"
+              error={sudahTerkunci ? 'Periode ini sudah dikunci.' : undefined}
+            >
               <Select value={selectedMonth} onValueChange={setSelectedMonth}>
-                <SelectTrigger>
+                <SelectTrigger id="lock-bulan">
                   <SelectValue placeholder="Pilih bulan" />
                 </SelectTrigger>
                 <SelectContent>
                   {MONTHS.map((m) => (
                     <SelectItem key={m} value={String(m)}>
-                      {MONTH_NAMES[m]}
+                      {NAMA_BULAN[m - 1]}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -175,8 +190,8 @@ export default function PeriodeLockPage() {
 
           <div className="flex justify-end">
             <Button
-              onClick={handleLock}
-              disabled={lockMutation.isPending || !selectedYear || !selectedMonth}
+              onClick={askLock}
+              disabled={lockMutation.isPending || !selectedYear || !selectedMonth || sudahTerkunci}
             >
               {lockMutation.isPending ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
@@ -199,10 +214,17 @@ export default function PeriodeLockPage() {
         </CardHeader>
         <CardContent>
           {isLoading ? (
-            <div className="flex items-center gap-2 text-sm text-slate-500">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              <span>Memuat...</span>
+            <div className="space-y-2" aria-busy="true">
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
             </div>
+          ) : isError ? (
+            <ErrorState
+              title="Daftar periode terkunci gagal dimuat"
+              message={errorMessage(error)}
+              onRetry={() => void refetch()}
+              isRetrying={isFetching}
+            />
           ) : !locks || locks.length === 0 ? (
             <p className="text-sm text-slate-500">Belum ada periode yang dikunci.</p>
           ) : (
@@ -212,7 +234,7 @@ export default function PeriodeLockPage() {
                 <TableRow>
                   <TableHead>Periode</TableHead>
                   <TableHead>Dikunci Oleh</TableHead>
-                  <TableHead>Tanggal Kunci</TableHead>
+                  <TableHead>Dikunci Pada</TableHead>
                   <TableHead>Catatan</TableHead>
                   <TableHead className="text-right">Aksi</TableHead>
                 </TableRow>
@@ -227,25 +249,26 @@ export default function PeriodeLockPage() {
                         {formatPeriode(lock.periodYear, lock.periodMonth)}
                       </TableCell>
                       <TableCell>{lock.lockedByNama ?? lock.lockedById}</TableCell>
-                      <TableCell className="text-slate-600">
-                        {formatDate(lock.lockedAt)}
+                      <TableCell className="whitespace-nowrap text-slate-600">
+                        {formatWaktuWita(lock.lockedAt)}
                       </TableCell>
-                      <TableCell className="max-w-xs truncate text-slate-600">
-                        {lock.catatan ?? '-'}
+                      <TableCell className="max-w-xs truncate text-slate-600" title={lock.catatan ?? undefined}>
+                        {lock.catatan ?? '—'}
                       </TableCell>
                       <TableCell className="text-right">
                         <Button
-                          variant="ghost"
+                          variant="outline"
                           size="sm"
-                          onClick={() => handleUnlock(lock.periodYear, lock.periodMonth)}
+                          onClick={() => setPendingUnlock(lock)}
                           disabled={unlockMutation.isPending && unlockMutation.variables === yearMonth}
                           aria-label={`Buka kunci periode ${formatPeriode(lock.periodYear, lock.periodMonth)}`}
                         >
                           {unlockMutation.isPending && unlockMutation.variables === yearMonth ? (
                             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                           ) : (
-                            <Trash2 className="h-4 w-4 text-red-500" aria-hidden="true" />
+                            <LockOpen className="h-4 w-4" aria-hidden="true" />
                           )}
+                          Buka kunci
                         </Button>
                       </TableCell>
                     </TableRow>
@@ -257,6 +280,39 @@ export default function PeriodeLockPage() {
           )}
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={!!pendingLock}
+        onOpenChange={(open) => !open && setPendingLock(null)}
+        title={pendingLock ? `Kunci periode ${formatPeriode(pendingLock.year, pendingLock.month)}?` : 'Kunci periode?'}
+        description={
+          pendingLock
+            ? `Setelah dikunci, pembayaran untuk tagihan ${formatPeriode(pendingLock.year, pendingLock.month)} tidak bisa ditambah, diubah, dibatalkan, atau diimport — termasuk dari file BPD. Kunci bisa dibuka lagi oleh Super Admin.`
+            : null
+        }
+        confirmLabel="Kunci periode"
+        isLoading={lockMutation.isPending}
+        onConfirm={confirmLock}
+      />
+
+      <ConfirmDialog
+        open={!!pendingUnlock}
+        onOpenChange={(open) => !open && setPendingUnlock(null)}
+        title={
+          pendingUnlock
+            ? `Buka kunci periode ${formatPeriode(pendingUnlock.periodYear, pendingUnlock.periodMonth)}?`
+            : 'Buka kunci periode?'
+        }
+        description={
+          pendingUnlock
+            ? `Pembayaran untuk tagihan ${formatPeriode(pendingUnlock.periodYear, pendingUnlock.periodMonth)} akan bisa ditambah, diubah, dan dibatalkan lagi. Laporan periode ini yang sudah dicetak bisa menjadi tidak cocok.`
+            : null
+        }
+        variant="destructive"
+        confirmLabel="Buka kunci"
+        isLoading={unlockMutation.isPending}
+        onConfirm={confirmUnlock}
+      />
     </div>
   );
 }

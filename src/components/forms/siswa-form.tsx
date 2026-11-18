@@ -15,18 +15,16 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { STATUS_SISWA_LABEL, periodeSekarangWita } from '@/lib/format';
 import {
   siswaCreateSchema,
   type SiswaCreateInput,
 } from '@/lib/validators/siswa.schema';
 
-const STATUS_OPTIONS: Array<{ value: SiswaCreateInput['statusSiswa']; label: string }> = [
-  { value: 'AKTIF', label: 'Aktif' },
-  { value: 'PINDAH', label: 'Pindah' },
-  { value: 'LULUS', label: 'Lulus' },
-  { value: 'DO', label: 'Drop Out' },
-  { value: 'CUTI', label: 'Cuti' },
-];
+const STATUS_OPTIONS = (['AKTIF', 'PINDAH', 'LULUS', 'DO', 'CUTI'] as const).map((value) => ({
+  value,
+  label: STATUS_SISWA_LABEL[value] ?? value,
+}));
 
 export interface SiswaFormProps {
   defaultValues?: Partial<SiswaCreateInput>;
@@ -48,7 +46,11 @@ export function SiswaForm({
     defaultValues: {
       nis: '',
       nama: '',
-      angkatan: new Date().getFullYear(),
+      // Tahun masuk: Juli ke atas = tahun ini, sebelum Juli = tahun lalu.
+      angkatan: (() => {
+        const { year, month } = periodeSekarangWita();
+        return month >= 7 ? year : year - 1;
+      })(),
       jenisKelamin: null,
       statusSiswa: 'AKTIF',
       alamat: '',
@@ -80,7 +82,12 @@ export function SiswaForm({
         <FormFieldWrapper label="NIS" required error={errors.nis?.message}>
           <Input {...register('nis')} placeholder="Contoh: 2023001" className="font-mono" />
         </FormFieldWrapper>
-        <FormFieldWrapper label="Angkatan" required error={errors.angkatan?.message}>
+        <FormFieldWrapper
+          label="Angkatan"
+          required
+          hint="Tahun masuk kelas X, mis. 2026."
+          error={errors.angkatan?.message}
+        >
           <Input
             type="number"
             min={1990}
@@ -95,7 +102,7 @@ export function SiswaForm({
       </FormFieldWrapper>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormFieldWrapper label="Jenis Kelamin">
+        <FormFieldWrapper label="Jenis Kelamin" htmlFor="siswa-jenis-kelamin">
           <Select
             value={jenisKelamin ?? 'none'}
             onValueChange={(v) =>
@@ -104,17 +111,17 @@ export function SiswaForm({
               })
             }
           >
-            <SelectTrigger>
+            <SelectTrigger id="siswa-jenis-kelamin">
               <SelectValue placeholder="Pilih..." />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="none">—</SelectItem>
+              <SelectItem value="none">Belum diisi</SelectItem>
               <SelectItem value="L">Laki-laki</SelectItem>
               <SelectItem value="P">Perempuan</SelectItem>
             </SelectContent>
           </Select>
         </FormFieldWrapper>
-        <FormFieldWrapper label="Status" error={errors.statusSiswa?.message}>
+        <FormFieldWrapper label="Status" htmlFor="siswa-status" error={errors.statusSiswa?.message}>
           <Select
             value={statusSiswa ?? 'AKTIF'}
             onValueChange={(v) =>
@@ -123,12 +130,12 @@ export function SiswaForm({
               })
             }
           >
-            <SelectTrigger>
+            <SelectTrigger id="siswa-status">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               {STATUS_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value ?? 'AKTIF'}>
+                <SelectItem key={opt.value} value={opt.value}>
                   {opt.label}
                 </SelectItem>
               ))}
@@ -138,14 +145,18 @@ export function SiswaForm({
       </div>
 
       <FormFieldWrapper label="Kontak Orang Tua" hint="Nomor HP atau email" error={errors.kontakOrtu?.message}>
-        <Input {...register('kontakOrtu')} placeholder="08xxxxxxxxxx" />
+        <Input {...register('kontakOrtu')} placeholder="08xxxxxxxxxx" inputMode="tel" />
       </FormFieldWrapper>
 
       <FormFieldWrapper label="Alamat" error={errors.alamat?.message}>
         <Textarea {...register('alamat')} rows={2} />
       </FormFieldWrapper>
 
-      <FormFieldWrapper label="Catatan" error={errors.catatan?.message}>
+      <FormFieldWrapper
+        label="Catatan"
+        hint="Tampil sebagai pengingat di detail siswa dan rekonsiliasi."
+        error={errors.catatan?.message}
+      >
         <Textarea {...register('catatan')} rows={2} />
       </FormFieldWrapper>
 

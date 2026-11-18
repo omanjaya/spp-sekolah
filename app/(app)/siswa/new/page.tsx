@@ -17,7 +17,7 @@ export default function SiswaNewPage() {
     <div className="space-y-6">
       <PageHeader
         title="Tambah Siswa"
-        description="Tambahkan siswa baru ke master data."
+        description="Tambahkan siswa baru. Setelah disimpan, daftarkan ke rombel dari halaman detail siswa."
       />
       <Card>
         <CardContent className="pt-6">

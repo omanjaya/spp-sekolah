@@ -1,5 +1,6 @@
 'use client';
 
+import { formatRupiah } from '@/lib/format';
 import {
   CartesianGrid,
   Line,
@@ -32,6 +33,11 @@ interface LineChartProps<T extends LineChartDatum> {
   yFormatter?: (value: number) => string;
   tooltipLabelFormatter?: (value: string | number, payload: unknown) => string;
   stroke?: string;
+  /**
+   * Label baris untuk tabel data pendamping (dibaca pembaca layar). Default:
+   * nilai `xKey`. Isi bila label sumbu-X ambigu (mis. "Jan" tanpa tahun).
+   */
+  rowLabel?: (datum: T) => string;
 }
 
 const rupiahCompactFormatter = new Intl.NumberFormat('id-ID', {
@@ -39,11 +45,10 @@ const rupiahCompactFormatter = new Intl.NumberFormat('id-ID', {
   maximumFractionDigits: 1,
 });
 
-const rupiahFullFormatter = new Intl.NumberFormat('id-ID', {
-  style: 'currency',
-  currency: 'IDR',
-  maximumFractionDigits: 0,
-});
+// Warna mengikuti token tema (terang/gelap) — jangan hard-code hex.
+const WARNA_GARIS = 'hsl(var(--foreground))';
+const WARNA_GRID = 'hsl(var(--border))';
+const WARNA_SUMBU = 'hsl(var(--muted-foreground))';
 
 function defaultYFormatter(value: number): string {
   if (value === 0) return '0';
@@ -64,10 +69,10 @@ function ChartTooltip({
   const numericValue = typeof first.value === 'number' ? first.value : Number(first.value ?? 0);
   const headerLabel = labelFormatter ? labelFormatter(label ?? '', payload) : String(label ?? '');
   return (
-    <div className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs shadow-md">
-      <div className="font-medium text-slate-900">{headerLabel}</div>
-      <div className="mt-1 font-mono tabular-nums text-slate-700">
-        {rupiahFullFormatter.format(numericValue)}
+    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
+      <div className="font-medium">{headerLabel}</div>
+      <div className="mt-1 font-mono tabular-nums text-muted-foreground">
+        {formatRupiah(numericValue)}
       </div>
     </div>
   );
@@ -81,45 +86,69 @@ export function LineChart<T extends LineChartDatum>({
   ariaLabel = 'Grafik pemasukan',
   yFormatter,
   tooltipLabelFormatter,
-  stroke = '#0f172a',
+  stroke = WARNA_GARIS,
+  rowLabel,
 }: LineChartProps<T>) {
   const formatter = yFormatter ?? defaultYFormatter;
   return (
-    <div style={{ width: '100%', height }} role="img" aria-label={ariaLabel}>
-      <ResponsiveContainer width="100%" height="100%">
-        <RechartsLineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-          <XAxis
-            dataKey={xKey}
-            stroke="#64748b"
-            fontSize={12}
-            tickLine={false}
-            axisLine={false}
-          />
-          <YAxis
-            stroke="#64748b"
-            fontSize={12}
-            tickLine={false}
-            axisLine={false}
-            tickFormatter={formatter}
-            width={70}
-          />
-          <Tooltip
-            cursor={{ stroke: '#cbd5e1', strokeWidth: 1 }}
-            content={(props) => (
-              <ChartTooltip {...(props as TooltipProps<number, string>)} labelFormatter={tooltipLabelFormatter} />
-            )}
-          />
-          <Line
-            type="monotone"
-            dataKey={yKey}
-            stroke={stroke}
-            strokeWidth={2}
-            dot={{ r: 3, fill: stroke }}
-            activeDot={{ r: 5 }}
-          />
-        </RechartsLineChart>
-      </ResponsiveContainer>
-    </div>
+    <figure className="m-0">
+      <div style={{ width: '100%', height }} role="img" aria-label={ariaLabel}>
+        <ResponsiveContainer width="100%" height="100%">
+          <RechartsLineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={WARNA_GRID} />
+            <XAxis
+              dataKey={xKey}
+              stroke={WARNA_SUMBU}
+              fontSize={12}
+              tickLine={false}
+              axisLine={false}
+            />
+            <YAxis
+              stroke={WARNA_SUMBU}
+              fontSize={12}
+              tickLine={false}
+              axisLine={false}
+              tickFormatter={formatter}
+              width={88}
+            />
+            <Tooltip
+              cursor={{ stroke: WARNA_SUMBU, strokeWidth: 1 }}
+              content={(props) => (
+                <ChartTooltip
+                  {...(props as TooltipProps<number, string>)}
+                  labelFormatter={tooltipLabelFormatter}
+                />
+              )}
+            />
+            <Line
+              type="monotone"
+              dataKey={yKey}
+              stroke={stroke}
+              strokeWidth={2}
+              dot={{ r: 3, fill: stroke }}
+              activeDot={{ r: 5 }}
+            />
+          </RechartsLineChart>
+        </ResponsiveContainer>
+      </div>
+      {/* Alternatif teks untuk pembaca layar: data yang sama dalam bentuk tabel. */}
+      <table className="sr-only">
+        <caption>{ariaLabel}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Periode</th>
+            <th scope="col">Jumlah</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((d, i) => (
+            <tr key={i}>
+              <th scope="row">{rowLabel ? rowLabel(d) : String(d[xKey] ?? '')}</th>
+              <td>{formatRupiah(Number(d[yKey] ?? 0))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </figure>
   );
 }

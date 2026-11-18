@@ -6,7 +6,7 @@ import { ROLES } from '@/core/constants'
 import { cancelRequestService } from '@/services/cancel-request.service'
 
 const listFilterSchema = z.object({
-  status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(),
+  status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'PROCESSED']).optional(),
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 })

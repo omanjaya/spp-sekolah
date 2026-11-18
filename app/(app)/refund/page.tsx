@@ -1,8 +1,8 @@
 'use client';
 
 import { type ColumnDef } from '@tanstack/react-table';
-import { ChevronLeft, ChevronRight, Loader2, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { AlertCircle, ChevronLeft, ChevronRight, Loader2, Plus, RotateCcw, Search, SearchX, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import { ConfirmDialog } from '@/components/feedback/confirm-dialog';
@@ -37,27 +37,26 @@ import {
 import { usePembayaranList } from '@/hooks/use-pembayaran';
 import type { SiswaSearchItem } from '@/hooks/use-siswa-search';
 import type { RefundFilterInput } from '@/lib/validators/refund.schema';
+import { useDebounce } from '@/hooks/use-debounce';
+import {
+  formatPeriode,
+  formatRupiah,
+  formatTanggalNaif,
+  hariIniWita,
+} from '@/lib/format';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function formatRupiah(value: number): string {
-  return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(value);
-}
+const PAGE_SIZE = 20;
+const TANPA_PEMBAYARAN = '__none__';
 
+/** `tanggal` refund datang sebagai "YYYY-MM-DD" (tanggal naif). */
 function formatTanggal(iso: string): string {
-  const d = new Date(`${iso}T00:00:00.000Z`);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric', timeZone: 'UTC' });
-}
-
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return formatTanggalNaif(`${iso.slice(0, 10)}T00:00:00.000Z`);
 }
 
 function periodLabel(year: number, month: number): string {
-  const names = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agt','Sep','Okt','Nov','Des'];
-  return `${names[month - 1] ?? month} ${year}`;
+  return formatPeriode(year, month, true);
 }
 
 // ─── Refund Form (inline dialog) ─────────────────────────────────────────────
@@ -90,16 +89,26 @@ function RefundForm({ onSubmit, onCancel, isSubmitting }: RefundFormProps) {
     pembayaranId: '',
     amount: null,
     alasan: '',
-    tanggal: todayIso(),
+    tanggal: hariIniWita(),
     noBukti: '',
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  // Load pembayaran for selected siswa
-  const { data: pembayaranData } = usePembayaranList(
-    form.siswaId ? { siswaId: form.siswaId, limit: 100 } : {},
+  // Pembayaran siswa terpilih saja — tidak memuat apa pun sebelum siswa dipilih,
+  // dan pembayaran yang sudah dibatalkan tidak ditawarkan.
+  const { data: pembayaranData, isLoading: pembayaranLoading } = usePembayaranList(
+    {
+      siswaId: form.siswaId || undefined,
+      status: 'TERBAYAR',
+      limit: 100,
+      sortBy: 'tanggalTransaksi',
+      sortOrder: 'desc',
+    },
+    { enabled: !!form.siswaId },
   );
-  const pembayaranList = pembayaranData?.items ?? [];
+  const pembayaranList = form.siswaId ? (pembayaranData?.items ?? []) : [];
+  const pembayaranTerpilih = pembayaranList.find((p) => p.id === form.pembayaranId) ?? null;
+  const batasRefund = pembayaranTerpilih ? Number(pembayaranTerpilih.amount) : null;
 
   function set<K extends keyof RefundFormState>(key: K, value: RefundFormState[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -115,8 +124,12 @@ function RefundForm({ onSubmit, onCancel, isSubmitting }: RefundFormProps) {
     const next: Record<string, string> = {};
     if (!form.siswaId) next.siswaId = 'Pilih siswa terlebih dahulu.';
     if (form.amount === null || form.amount <= 0) next.amount = 'Jumlah refund harus lebih dari 0.';
+    else if (batasRefund !== null && form.amount > batasRefund) {
+      next.amount = `Jumlah refund melebihi nominal pembayaran terkait (${formatRupiah(batasRefund)}).`;
+    }
     if (!form.alasan.trim() || form.alasan.trim().length < 5) next.alasan = 'Alasan minimal 5 karakter.';
     if (!form.tanggal) next.tanggal = 'Tanggal wajib diisi.';
+    else if (form.tanggal > hariIniWita()) next.tanggal = 'Tanggal tidak boleh di masa depan.';
     setErrors(next);
     return Object.keys(next).length === 0;
   }
@@ -142,28 +155,44 @@ function RefundForm({ onSubmit, onCancel, isSubmitting }: RefundFormProps) {
 
       <FormFieldWrapper
         label="Pembayaran terkait"
-        hint="Opsional. Pilih jika refund berkaitan dengan pembayaran spesifik."
+        hint="Boleh dikosongkan. Pilih jika refund berkaitan dengan satu pembayaran tertentu (hanya pembayaran berstatus Terbayar yang ditampilkan)."
       >
         <Select
-          value={form.pembayaranId}
-          onValueChange={(v) => set('pembayaranId', v === '__none__' ? '' : v)}
-          disabled={!form.siswaId || pembayaranList.length === 0}
+          value={form.pembayaranId || undefined}
+          onValueChange={(v) => set('pembayaranId', v === TANPA_PEMBAYARAN ? '' : v)}
+          disabled={!form.siswaId || pembayaranLoading || pembayaranList.length === 0}
         >
-          <SelectTrigger>
-            <SelectValue placeholder={form.siswaId ? (pembayaranList.length === 0 ? 'Tidak ada pembayaran' : 'Pilih pembayaran…') : 'Pilih siswa dahulu'} />
+          <SelectTrigger aria-label="Pembayaran terkait">
+            <SelectValue
+              placeholder={
+                !form.siswaId
+                  ? 'Pilih siswa dahulu'
+                  : pembayaranLoading
+                    ? 'Memuat pembayaran…'
+                    : pembayaranList.length === 0
+                      ? 'Siswa ini belum punya pembayaran'
+                      : 'Pilih pembayaran…'
+              }
+            />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="__none__">— Tidak terkait pembayaran —</SelectItem>
+            <SelectItem value={TANPA_PEMBAYARAN}>— Tidak terkait pembayaran —</SelectItem>
             {pembayaranList.map((p) => (
               <SelectItem key={p.id} value={p.id}>
-                {periodLabel(p.periodYear, p.periodMonth)} — {formatRupiah(typeof p.amount === 'number' ? p.amount : Number(p.amount))}
+                {periodLabel(p.periodYear, p.periodMonth)} — {formatRupiah(p.amount)} — dibayar{' '}
+                {formatTanggalNaif(p.tanggalTransaksi)}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
       </FormFieldWrapper>
 
-      <FormFieldWrapper label="Jumlah refund" required error={errors.amount}>
+      <FormFieldWrapper
+        label="Jumlah refund"
+        required
+        error={errors.amount}
+        hint={batasRefund !== null ? `Maksimal ${formatRupiah(batasRefund)} (nominal pembayaran terkait).` : undefined}
+      >
         <CurrencyInput value={form.amount} onChange={(v) => set('amount', v)} />
       </FormFieldWrapper>
 
@@ -171,16 +200,17 @@ function RefundForm({ onSubmit, onCancel, isSubmitting }: RefundFormProps) {
         <FormFieldWrapper label="Tanggal" required error={errors.tanggal}>
           <Input
             type="date"
+            max={hariIniWita()}
             value={form.tanggal}
             onChange={(e) => set('tanggal', e.target.value)}
           />
         </FormFieldWrapper>
 
-        <FormFieldWrapper label="No. bukti" hint="Opsional.">
+        <FormFieldWrapper label="No. bukti" hint="Boleh dikosongkan.">
           <Input
             value={form.noBukti}
             onChange={(e) => set('noBukti', e.target.value)}
-            placeholder="mis. RFD-20240715-001"
+            placeholder="mis. RFD-20261118-001"
             maxLength={64}
           />
         </FormFieldWrapper>
@@ -212,26 +242,34 @@ function RefundForm({ onSubmit, onCancel, isSubmitting }: RefundFormProps) {
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function RefundPage() {
-  const [filter, setFilter] = useState<Partial<RefundFilterInput>>({ limit: 20, page: 1 });
+  const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
+  const q = debouncedSearch.trim();
   const [formOpen, setFormOpen] = useState(false);
   const [toDelete, setToDelete] = useState<RefundDto | null>(null);
 
-  const { data, isLoading } = useRefundList(filter);
+  // Pencarian dilakukan di server (seluruh data), bukan menyaring 20 baris
+  // yang sedang tampil. Kata kunci berubah → kembali ke halaman 1.
+  useEffect(() => {
+    setPage(1);
+  }, [q]);
 
+  const filter = useMemo<Partial<RefundFilterInput>>(
+    () => ({ limit: PAGE_SIZE, page, q: q || undefined }),
+    [page, q],
+  );
+  const { data, isLoading, isFetching, isError, error, refetch } = useRefundList(filter);
+
+  const rows = data?.data ?? [];
+  const total = data?.meta?.total ?? rows.length;
   const totalPages = data?.meta?.totalPages ?? 1;
-  const currentPage = filter.page ?? 1;
+  const currentPage = page;
 
-  const filteredData = useMemo(() => {
-    const rows = data?.data ?? [];
-    if (!search.trim()) return rows;
-    const q = search.trim().toLowerCase();
-    return rows.filter(
-      (r) =>
-        r.siswa?.nama?.toLowerCase().includes(q) ||
-        r.siswa?.nis?.toLowerCase().includes(q),
-    );
-  }, [data?.data, search]);
+  useEffect(() => {
+    const last = data?.meta?.totalPages;
+    if (last !== undefined && page > last) setPage(Math.max(1, last));
+  }, [data?.meta?.totalPages, page]);
 
   const createMutation = useRefundCreate({
     onError: (err) => toast.error(err.message),
@@ -260,7 +298,8 @@ export default function RefundPage() {
       },
       {
         header: 'Siswa',
-        accessorKey: 'siswa.nama',
+        id: 'siswa',
+        accessorFn: (r) => r.siswa?.nama ?? '',
         cell: ({ row }) => (
           <div className="flex flex-col">
             <span className="font-medium text-slate-900">{row.original.siswa?.nama ?? '-'}</span>
@@ -276,7 +315,7 @@ export default function RefundPage() {
           if (!p) return <span className="text-xs text-slate-400">—</span>;
           return (
             <span className="text-xs text-slate-600">
-              {periodLabel(p.periodYear, p.periodMonth)}
+              {periodLabel(p.periodYear, p.periodMonth)} · {formatRupiah(p.amount)}
             </span>
           );
         },
@@ -285,7 +324,7 @@ export default function RefundPage() {
         header: 'Jumlah',
         accessorKey: 'amount',
         cell: ({ row }) => (
-          <span className="font-mono text-sm font-medium text-amber-700">
+          <span className="block text-right font-mono text-sm font-medium font-tabular text-slate-900">
             {formatRupiah(row.original.amount)}
           </span>
         ),
@@ -308,7 +347,8 @@ export default function RefundPage() {
       },
       {
         id: 'actions',
-        header: '',
+        header: () => <span className="sr-only">Aksi</span>,
+        enableSorting: false,
         cell: ({ row }) => (
           <div className="flex items-center justify-end gap-1">
             <Button
@@ -316,7 +356,8 @@ export default function RefundPage() {
               size="icon"
               className="h-8 w-8 text-slate-500 hover:text-destructive"
               onClick={() => setToDelete(row.original)}
-              aria-label="Hapus"
+              aria-label={`Hapus refund ${row.original.siswa?.nama ?? ''} ${formatTanggal(row.original.tanggal)}`}
+              title="Hapus refund"
             >
               <Trash2 className="h-4 w-4" aria-hidden="true" />
             </Button>
@@ -343,45 +384,75 @@ export default function RefundPage() {
       <div className="relative">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
         <Input
+          type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Cari NIS atau nama siswa"
+          placeholder="Cari NIS atau nama siswa (seluruh data refund)"
           className="pl-9"
-          aria-label="Cari siswa"
+          aria-label="Cari refund berdasarkan NIS atau nama siswa"
         />
       </div>
 
-      <DataTable
-        columns={columns}
-        data={filteredData}
-        isLoading={isLoading}
-        emptyState={
-          <div className="flex flex-col items-center gap-2 py-8 text-sm text-slate-500">
-            <RotateCcw className="h-8 w-8 text-slate-300" aria-hidden="true" />
-            Belum ada catatan refund.
-          </div>
-        }
-      />
+      {isError ? (
+        <div
+          role="alert"
+          className="flex flex-col items-center gap-3 rounded-md border border-destructive/30 bg-destructive/5 py-10 text-center text-sm"
+        >
+          <AlertCircle className="h-8 w-8 text-destructive" aria-hidden="true" />
+          <p className="font-medium text-destructive">Gagal memuat data refund</p>
+          <p className="text-slate-600">{error instanceof Error ? error.message : 'Coba lagi beberapa saat.'}</p>
+          <Button variant="outline" size="sm" onClick={() => void refetch()}>
+            Coba lagi
+          </Button>
+        </div>
+      ) : (
+        <DataTable
+          columns={columns}
+          data={rows}
+          isLoading={isLoading}
+          serverPaginated
+          emptyState={
+            q ? (
+              <div className="flex flex-col items-center gap-2 py-8 text-sm text-slate-500">
+                <SearchX className="h-8 w-8 text-slate-300" aria-hidden="true" />
+                Tidak ada refund untuk &ldquo;{q}&rdquo;. Pencarian ini sudah mencakup seluruh data.
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-2 py-8 text-sm text-slate-500">
+                <RotateCcw className="h-8 w-8 text-slate-300" aria-hidden="true" />
+                Belum ada catatan refund.
+              </div>
+            )
+          }
+        />
+      )}
 
-      {totalPages > 1 && (
+      {!isError && !isLoading ? (
+        <p className="text-xs text-slate-500" aria-live="polite">
+          {total.toLocaleString('id-ID')} refund{q ? ` cocok dengan "${q}"` : ''}
+          {isFetching ? ' · memperbarui…' : ''}
+        </p>
+      ) : null}
+
+      {!isError && totalPages > 1 && (
         <div className="flex items-center justify-end gap-3 text-sm text-slate-600">
           <Button
             variant="outline"
             size="sm"
             className="h-8 w-8 p-0"
             disabled={currentPage <= 1 || isLoading}
-            onClick={() => setFilter((prev) => ({ ...prev, page: currentPage - 1 }))}
+            onClick={() => setPage(currentPage - 1)}
             aria-label="Halaman sebelumnya"
           >
             <ChevronLeft className="h-4 w-4" aria-hidden="true" />
           </Button>
-          <span className="tabular-nums">Hal {currentPage} dari {totalPages}</span>
+          <span className="tabular-nums">Halaman {currentPage} dari {totalPages}</span>
           <Button
             variant="outline"
             size="sm"
             className="h-8 w-8 p-0"
             disabled={currentPage >= totalPages || isLoading}
-            onClick={() => setFilter((prev) => ({ ...prev, page: currentPage + 1 }))}
+            onClick={() => setPage(currentPage + 1)}
             aria-label="Halaman berikutnya"
           >
             <ChevronRight className="h-4 w-4" aria-hidden="true" />
@@ -413,11 +484,13 @@ export default function RefundPage() {
           toDelete ? (
             <span>
               Refund <span className="font-semibold">{toDelete.siswa?.nama ?? '—'}</span> sebesar{' '}
-              <span className="font-semibold">{formatRupiah(toDelete.amount)}</span> akan dihapus.
+              <span className="font-semibold">{formatRupiah(toDelete.amount)}</span> tertanggal{' '}
+              <span className="font-semibold">{formatTanggal(toDelete.tanggal)}</span> akan dihapus dari
+              daftar dan tidak lagi dihitung di laporan.
             </span>
           ) : null
         }
-        confirmLabel="Hapus"
+        confirmLabel="Hapus refund"
         variant="destructive"
         isLoading={deleteMutation.isPending}
         onConfirm={async () => { if (toDelete) await deleteMutation.mutateAsync(toDelete.id); }}

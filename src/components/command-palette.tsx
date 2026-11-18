@@ -1,28 +1,10 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  Archive,
-  Award,
-  CheckCircle2,
-  Clipboard,
-  CreditCard,
-  Download,
-  FileBarChart,
-  FileText,
-  GraduationCap,
-  LayoutDashboard,
-  Lock,
-  PencilLine,
-  RotateCcw,
-  School,
-  Settings,
-  Upload,
-  Users,
-  XCircle,
-  type LucideIcon,
-} from 'lucide-react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useSession } from 'next-auth/react';
+import { CreditCard, Download, Loader2, Upload, User, type LucideIcon } from 'lucide-react';
 import {
   CommandDialog,
   CommandEmpty,
@@ -32,77 +14,146 @@ import {
   CommandList,
   CommandSeparator,
 } from '@/components/ui/command';
+import { DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { NAV, filterNav, flattenNav } from '@/components/layouts/nav-config';
+import { type Role } from '@/core/constants';
+import { useDebounce } from '@/hooks/use-debounce';
+import { apiFetch } from '@/lib/http';
 import { useCommandStore } from '@/store/command-store';
 
-interface NavEntry {
+interface QuickAction {
   label: string;
   href: string;
   icon: LucideIcon;
 }
 
-const NAV_ITEMS: NavEntry[] = [
-  { label: 'Ringkasan', href: '/', icon: LayoutDashboard },
-  { label: 'Data Siswa', href: '/siswa', icon: Users },
-  { label: 'Rombel', href: '/rombel', icon: School },
-  { label: 'Input Manual', href: '/pembayaran/manual', icon: PencilLine },
-  { label: 'Paste Data', href: '/pembayaran/paste', icon: Clipboard },
-  { label: 'Import Excel', href: '/pembayaran/import', icon: Upload },
-  { label: 'Keringanan', href: '/keringanan', icon: Award },
-  { label: 'Pelunasan', href: '/pelunasan', icon: CheckCircle2 },
-  { label: 'Refund', href: '/refund', icon: RotateCcw },
-  { label: 'Kwitansi', href: '/kwitansi', icon: FileText },
-  { label: 'Laporan Tunggakan', href: '/laporan/tunggakan', icon: FileBarChart },
-  { label: 'Laporan Pemasukan', href: '/laporan/pemasukan', icon: FileBarChart },
-  { label: 'Laporan Per Rombel', href: '/laporan/per-rombel', icon: GraduationCap },
-  { label: 'Permintaan Cancel', href: '/cancel-request', icon: XCircle },
-  { label: 'Kunci Periode', href: '/pengaturan/periode-lock', icon: Lock },
-  { label: 'Backup Data', href: '/backup', icon: Archive },
-  { label: 'Pengaturan', href: '/pengaturan', icon: Settings },
-];
-
-const QUICK_ACTIONS: NavEntry[] = [
-  { label: 'Input Pembayaran Manual', href: '/pembayaran/manual', icon: CreditCard },
-  { label: 'Import Excel BPD', href: '/pembayaran/import', icon: Upload },
+const QUICK_ACTIONS: QuickAction[] = [
+  { label: 'Input pembayaran manual', href: '/pembayaran/manual', icon: CreditCard },
+  { label: 'Import Excel BPD (rekonsiliasi)', href: '/rekonsiliasi/import', icon: Upload },
   { label: 'Cetak Laporan Komite', href: '/ekspor', icon: Download },
 ];
 
+interface SiswaHit {
+  id: string;
+  nis: string;
+  nama: string;
+  angkatan: number;
+  enrollmentAktif?: { rombel?: { kode: string } | null } | null;
+}
+
+const MIN_CHARS = 2;
+
 export function CommandPalette() {
   const router = useRouter();
-  const { open, setOpen } = useCommandStore();
+  const { open, setOpen, toggle } = useCommandStore();
+  const { data: session } = useSession();
+  const role = session?.user?.role as Role | undefined;
+
+  const [query, setQuery] = useState('');
+  const debounced = useDebounce(query.trim(), 250);
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setOpen(!open);
+        toggle();
       }
     };
     document.addEventListener('keydown', down);
     return () => document.removeEventListener('keydown', down);
-  }, [open, setOpen]);
+  }, [toggle]);
 
-  function handleSelect(href: string) {
-    router.push(href);
+  // Kosongkan kata kunci saat ditutup supaya tidak terbawa ke pencarian berikutnya.
+  useEffect(() => {
+    if (!open) setQuery('');
+  }, [open]);
+
+  const siswaQuery = useQuery({
+    queryKey: ['siswa', 'search', debounced, 8],
+    queryFn: () =>
+      apiFetch<SiswaHit[]>('/api/v1/siswa', { searchParams: { search: debounced, limit: 8 } }),
+    enabled: open && debounced.length >= MIN_CHARS,
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  });
+
+  const menuItems = flattenNav(filterNav(NAV, role));
+  const showSiswa = debounced.length >= MIN_CHARS;
+  const siswa = showSiswa ? (siswaQuery.data ?? []) : [];
+
+  function go(href: string) {
     setOpen(false);
+    router.push(href);
   }
 
   return (
     <CommandDialog open={open} onOpenChange={setOpen}>
-      <CommandInput placeholder="Ketik untuk mencari..." />
+      <DialogTitle className="sr-only">Pencarian</DialogTitle>
+      <DialogDescription className="sr-only">
+        Cari siswa berdasarkan NIS atau nama, atau lompat ke menu.
+      </DialogDescription>
+      <CommandInput
+        placeholder="Ketik NIS / nama siswa, atau nama menu…"
+        value={query}
+        onValueChange={setQuery}
+      />
       <CommandList>
-        <CommandEmpty>Tidak ada hasil.</CommandEmpty>
-        <CommandGroup heading="Navigasi">
-          {NAV_ITEMS.map((item) => {
+        <CommandEmpty>
+          {showSiswa && siswaQuery.isFetching ? 'Mencari…' : 'Tidak ada hasil.'}
+        </CommandEmpty>
+
+        {showSiswa ? (
+          <CommandGroup heading="Siswa">
+            {siswaQuery.isError ? (
+              <p className="px-2 py-3 text-sm text-destructive" role="alert">
+                Gagal mencari siswa. Coba lagi.
+              </p>
+            ) : null}
+            {siswaQuery.isFetching && siswa.length === 0 ? (
+              <p className="flex items-center gap-2 px-2 py-3 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                Mencari siswa…
+              </p>
+            ) : null}
+            {siswa.map((s) => {
+              const kelas = s.enrollmentAktif?.rombel?.kode;
+              return (
+                <CommandItem
+                  key={s.id}
+                  // `value` memuat kata kunci supaya cmdk tidak menyaring hasil server.
+                  value={`siswa ${s.nis} ${s.nama} ${query}`}
+                  onSelect={() => go(`/siswa/${s.id}`)}
+                  className="cursor-pointer"
+                >
+                  <User className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                  <span className="font-mono text-xs text-muted-foreground">{s.nis}</span>
+                  <span className="truncate">{s.nama}</span>
+                  <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                    {kelas ?? `Angkatan ${s.angkatan}`}
+                  </span>
+                </CommandItem>
+              );
+            })}
+          </CommandGroup>
+        ) : null}
+
+        {showSiswa ? <CommandSeparator /> : null}
+
+        <CommandGroup heading="Menu">
+          {menuItems.map((item) => {
             const Icon = item.icon;
             return (
               <CommandItem
-                key={item.href}
-                value={item.label}
-                onSelect={() => handleSelect(item.href)}
+                key={`${item.group ?? 'root'}-${item.href}`}
+                value={`${item.group ?? ''} ${item.label}`}
+                onSelect={() => go(item.href)}
                 className="cursor-pointer"
               >
-                <Icon className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                <Icon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <span>{item.label}</span>
+                {item.group ? (
+                  <span className="ml-auto text-xs text-muted-foreground">{item.group}</span>
+                ) : null}
               </CommandItem>
             );
           })}
@@ -115,10 +166,10 @@ export function CommandPalette() {
               <CommandItem
                 key={`quick-${item.href}`}
                 value={`aksi ${item.label}`}
-                onSelect={() => handleSelect(item.href)}
+                onSelect={() => go(item.href)}
                 className="cursor-pointer"
               >
-                <Icon className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                <Icon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <span>{item.label}</span>
               </CommandItem>
             );

@@ -9,7 +9,9 @@ import {
   Trash2,
   Pencil,
   AlertTriangle,
+  AlertCircle,
   CheckCircle2,
+  SearchX,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -82,38 +84,31 @@ import type {
   KwitansiKategori,
 } from '@/lib/validators/kwitansi.schema';
 
-// ─── Formatters ──────────────────────────────────────────────────────────────
+import { CurrencyInput } from '@/components/inputs/currency-input';
+import { useTahunAjaranList } from '@/hooks/use-tahun-ajaran';
+import {
+  NAMA_BULAN,
+  NAMA_BULAN_SINGKAT,
+  formatPeriode,
+  formatRupiah,
+  formatTanggalNaif,
+  hariIniWita,
+  labelJenisKeringanan,
+  periodeSekarangWita,
+} from '@/lib/format';
 
-const rupiahFmt = new Intl.NumberFormat('id-ID', {
-  style: 'currency',
-  currency: 'IDR',
-  maximumFractionDigits: 0,
-});
-
-const MONTH_NAMES_FULL = [
-  '', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+const JENIS_KERINGANAN_URUT: JenisKeringanan[] = [
+  'JUARA',
+  'OSN',
+  'JUARA_UMUM',
+  'BEASISWA',
+  'KELUARGA_TIDAK_MAMPU',
+  'PINDAHAN',
+  'IJAZAH',
+  'LAINNYA',
 ];
-const MONTH_NAMES_SHORT = [
-  '', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
-  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
-];
-
-const KERINGANAN_OPTIONS: Array<{ value: JenisKeringanan; label: string }> = [
-  { value: 'JUARA',                label: 'Juara Lomba' },
-  { value: 'OSN',                  label: 'OSN' },
-  { value: 'JUARA_UMUM',           label: 'Juara Umum' },
-  { value: 'BEASISWA',             label: 'Beasiswa' },
-  { value: 'KELUARGA_TIDAK_MAMPU', label: 'Keluarga Tidak Mampu' },
-  { value: 'PINDAHAN',             label: 'Pindahan' },
-  { value: 'IJAZAH',               label: 'Ijazah' },
-  { value: 'LAINNYA',              label: 'Lainnya' },
-];
-
-function fmtDate(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
-}
+const KERINGANAN_OPTIONS: Array<{ value: JenisKeringanan; label: string }> =
+  JENIS_KERINGANAN_URUT.map((value) => ({ value, label: labelJenisKeringanan(value) }));
 
 // ─── Create/Edit Dialog ──────────────────────────────────────────────────────
 
@@ -127,9 +122,8 @@ interface SelectedItem {
   pembayaranId?: string;
 }
 
-const CURRENT_YEAR  = new Date().getFullYear();
-const CURRENT_MONTH = new Date().getMonth() + 1;
-const DEFAULT_AMOUNT = 350000;
+/** Dipakai hanya bila nominal tahun ajaran aktif belum termuat. */
+const NOMINAL_CADANGAN = 350000;
 
 type DialogMode =
   | { kind: 'create' }
@@ -157,7 +151,7 @@ function KwitansiFormDialog({
   const [namaOrangTua, setNamaOrangTua] = useState('');
   const [payerIsSiswa, setPayerIsSiswa] = useState(false);
   const [catatan, setCatatan] = useState('');
-  const [tanggal, setTanggal] = useState(() => new Date().toISOString().slice(0, 10));
+  const [tanggal, setTanggal] = useState(() => hariIniWita());
 
   // Prefill saat edit / reset saat close
   useEffect(() => {
@@ -195,7 +189,7 @@ function KwitansiFormDialog({
       setNamaOrangTua('');
       setPayerIsSiswa(false);
       setCatatan('');
-      setTanggal(new Date().toISOString().slice(0, 10));
+      setTanggal(hariIniWita());
     }
   }, [open, mode]);
 
@@ -240,7 +234,12 @@ function KwitansiFormDialog({
     [selectedItems],
   );
 
-  const [gridYear, setGridYear] = useState(CURRENT_YEAR);
+  const [gridYear, setGridYear] = useState(() => periodeSekarangWita().year);
+
+  // Nominal default mengikuti tahun ajaran aktif (bukan angka tetap).
+  const { data: tahunAjaranList } = useTahunAjaranList();
+  const nominalDefault =
+    Number(tahunAjaranList?.find((ta) => ta.isActive)?.nominalSppDefault) || NOMINAL_CADANGAN;
 
   function toggleMonth(year: number, month: number) {
     const key = `${year}-${month}`;
@@ -249,7 +248,7 @@ function KwitansiFormDialog({
       return;
     }
     if (blockedPeriods.has(key)) {
-      toast.error(`${MONTH_NAMES_FULL[month]} ${year} sudah ada di kwitansi lain (reguler).`);
+      toast.error(`${formatPeriode(year, month)} sudah ada di kwitansi lain (reguler).`);
       return;
     }
     setSelectedItems((prev) => [
@@ -257,7 +256,7 @@ function KwitansiFormDialog({
       {
         year,
         month,
-        amount: DEFAULT_AMOUNT,
+        amount: nominalDefault,
         keterangan: '',
         kategori: 'REGULER',
         jenisKeringanan: null,
@@ -291,6 +290,18 @@ function KwitansiFormDialog({
       toast.error('Setiap item berkategori Keringanan wajib memilih jenis keringanan.');
       return;
     }
+    const nominalKosong = selectedItems.find((i) => !(Number(i.amount) > 0));
+    if (nominalKosong) {
+      toast.error(
+        `Nominal ${formatPeriode(nominalKosong.year, nominalKosong.month)} belum diisi.`,
+      );
+      return;
+    }
+    if (!tanggal) { toast.error('Isi tanggal kwitansi.'); return; }
+
+    // Tab PDF dibuka SEKARANG (masih di dalam klik pengguna) supaya tidak
+    // diblokir pemblokir pop-up; alamatnya diisi setelah kwitansi tersimpan.
+    const pdfTab = isEdit ? null : window.open('about:blank', '_blank');
 
     const items = selectedItems.map((m) => ({
       periodYear:      m.year,
@@ -305,7 +316,7 @@ function KwitansiFormDialog({
     try {
       if (isEdit) {
         const input: KwitansiUpdateInput = {
-          tanggal:      new Date(tanggal),
+          tanggal:      new Date(`${tanggal}T00:00:00.000Z`),
           namaOrangTua: namaOrangTua || null,
           catatan:      catatan || null,
           biayaAdm:     0,
@@ -316,18 +327,29 @@ function KwitansiFormDialog({
       } else {
         const input: KwitansiCreateInput = {
           siswaId:      selectedSiswaId,
-          tanggal:      new Date(tanggal),
+          tanggal:      new Date(`${tanggal}T00:00:00.000Z`),
           namaOrangTua: namaOrangTua || undefined,
           catatan:      catatan || undefined,
           biayaAdm:     0,
           items,
         };
         const k = await create(input);
-        toast.success(`Kwitansi ${k.nomorKwitansi} berhasil dibuat.`);
-        openKwitansiPdf(k.id);
+        if (pdfTab) {
+          pdfTab.opener = null;
+          pdfTab.location.href = `/api/v1/kwitansi/${k.id}/pdf`;
+          toast.success(`Kwitansi ${k.nomorKwitansi} berhasil dibuat.`);
+        } else {
+          // Pop-up diblokir browser → beri tombol supaya tetap bisa dicetak.
+          toast.success(`Kwitansi ${k.nomorKwitansi} berhasil dibuat.`, {
+            description: 'Tab PDF diblokir browser. Klik "Cetak PDF" untuk membukanya.',
+            duration: 15_000,
+            action: { label: 'Cetak PDF', onClick: () => openKwitansiPdf(k.id) },
+          });
+        }
       }
       onOpenChange(false);
     } catch (e: unknown) {
+      pdfTab?.close();
       toast.error(e instanceof Error ? e.message : 'Gagal menyimpan kwitansi.');
     }
   }
@@ -343,7 +365,7 @@ function KwitansiFormDialog({
       >
         <DialogHeader className="shrink-0 space-y-1 border-b border-slate-200 px-5 py-4 pr-12 text-left">
           <DialogTitle className="text-base">
-            {isEdit ? `Edit Kwitansi ${mode.kwitansi.nomorKwitansi}` : 'Buat Kwitansi Baru'}
+            {isEdit ? `Ubah Kwitansi ${mode.kwitansi.nomorKwitansi}` : 'Buat Kwitansi Baru'}
           </DialogTitle>
           <DialogDescription className="text-xs">
             {isEdit
@@ -355,7 +377,7 @@ function KwitansiFormDialog({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {/* ── siswa picker ── */}
           <div className="space-y-1.5">
-            <Label>Siswa</Label>
+            <Label htmlFor="kwitansi-cari-siswa">Siswa</Label>
             {selectedSiswa ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
                 <div className="space-y-0.5">
@@ -377,6 +399,7 @@ function KwitansiFormDialog({
             ) : (
               <div className="relative">
                 <Input
+                  id="kwitansi-cari-siswa"
                   placeholder="Cari nama atau NIS siswa…"
                   value={siswaQuery}
                   onChange={(e) => setSiswaQuery(e.target.value)}
@@ -439,6 +462,7 @@ function KwitansiFormDialog({
                     size="sm"
                     variant="outline"
                     className="h-8 w-8 p-0"
+                    disabled={gridYear <= 2000}
                     onClick={() => setGridYear((y) => y - 1)}
                     aria-label="Tahun sebelumnya"
                   >
@@ -470,20 +494,22 @@ function KwitansiFormDialog({
                       type="button"
                       disabled={isBlocked && !isSelected}
                       onClick={() => toggleMonth(gridYear, m)}
+                      aria-pressed={isSelected}
                       className={cn(
                         'relative flex flex-col items-center gap-0.5 rounded-md border px-2 py-2 text-sm transition-colors',
-                        isSelected && 'border-blue-500 bg-blue-50 text-blue-900 shadow-sm',
-                        !isSelected && isBlocked && 'cursor-not-allowed border-amber-200 bg-amber-50 text-amber-700',
-                        !isSelected && !isBlocked && isPaid && 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:border-emerald-300',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        isSelected && 'border-primary bg-primary text-primary-foreground shadow-sm',
+                        !isSelected && isBlocked && 'cursor-not-allowed border-warning/40 bg-warning/10 text-slate-700',
+                        !isSelected && !isBlocked && isPaid && 'border-success/40 bg-success/10 text-slate-800 hover:border-success',
                         !isSelected && !isBlocked && !isPaid && 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50',
                       )}
                     >
-                      <span className="font-semibold">{MONTH_NAMES_SHORT[m]}</span>
+                      <span className="font-semibold">{NAMA_BULAN_SINGKAT[m - 1]}</span>
                       <span className="flex items-center gap-1 text-[10px]">
                         {isBlocked && !isSelected && <AlertTriangle className="h-3 w-3" aria-hidden="true" />}
                         {isPaid && !isBlocked && <CheckCircle2 className="h-3 w-3" aria-hidden="true" />}
                         <span>
-                          {isSelected ? 'Dipilih' : isBlocked ? 'Sudah kwitansi' : isPaid ? 'Sudah bayar' : 'Belum'}
+                          {isSelected ? 'Dipilih' : isBlocked ? 'Sudah ada kwitansi' : isPaid ? 'Sudah bayar' : 'Belum bayar'}
                         </span>
                       </span>
                     </button>
@@ -491,8 +517,8 @@ function KwitansiFormDialog({
                 })}
               </div>
               <p className="text-[11px] text-slate-500">
-                Kuning = sudah ada kwitansi reguler lain (disable). Hijau = pembayaran tercatat.
-                Kategori Keringanan boleh di bulan yang sama dengan reguler.
+                &ldquo;Sudah ada kwitansi&rdquo; = bulan itu sudah dipakai kwitansi reguler lain dan tidak
+                bisa dipilih. &ldquo;Sudah bayar&rdquo; = pembayarannya sudah tercatat.
               </p>
             </div>
           )}
@@ -520,7 +546,7 @@ function KwitansiFormDialog({
                       >
                         <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/60 px-3 py-2">
                           <span className="text-sm font-semibold text-slate-800">
-                            {MONTH_NAMES_FULL[it.month]} {it.year}
+                            {formatPeriode(it.year, it.month)}
                           </span>
                           <div className="flex items-center gap-2">
                             {it.kategori === 'KERINGANAN' && (
@@ -531,30 +557,39 @@ function KwitansiFormDialog({
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-8 w-8 text-slate-400 hover:text-red-600"
+                              className="h-8 w-8 text-slate-400 hover:text-destructive"
                               onClick={() => removeItem(idx)}
-                              aria-label="Hapus item"
+                              aria-label={`Hapus item ${formatPeriode(it.year, it.month)}`}
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
                             </Button>
                           </div>
                         </div>
                         <div className="space-y-3 px-3 py-3">
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <div className="space-y-1">
-                              <Label className="text-[11px] text-slate-500">Nominal (Rp)</Label>
-                              <Input
-                                inputMode="numeric"
-                                value={String(it.amount)}
-                                onChange={(e) =>
-                                  updateItem(idx, { amount: Number(e.target.value) || 0 })
-                                }
+                              <Label
+                                htmlFor={`kw-nominal-${it.year}-${it.month}`}
+                                className="text-[11px] text-slate-500"
+                              >
+                                Nominal
+                              </Label>
+                              <CurrencyInput
+                                id={`kw-nominal-${it.year}-${it.month}`}
+                                value={it.amount === 0 ? null : it.amount}
+                                onChange={(v) => updateItem(idx, { amount: v ?? 0 })}
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label className="text-[11px] text-slate-500">Keterangan</Label>
+                              <Label
+                                htmlFor={`kw-ket-${it.year}-${it.month}`}
+                                className="text-[11px] text-slate-500"
+                              >
+                                Keterangan
+                              </Label>
                               <Input
-                                placeholder={`Sumbangan Komite ${MONTH_NAMES_FULL[it.month]} ${it.year}`}
+                                id={`kw-ket-${it.year}-${it.month}`}
+                                placeholder={`Sumbangan Komite ${NAMA_BULAN[it.month - 1]} ${it.year}`}
                                 value={it.keterangan}
                                 onChange={(e) => updateItem(idx, { keterangan: e.target.value })}
                               />
@@ -575,12 +610,15 @@ function KwitansiFormDialog({
                             </label>
                             {it.kategori === 'KERINGANAN' && (
                               <Select
-                                value={it.jenisKeringanan ?? ''}
+                                value={it.jenisKeringanan ?? undefined}
                                 onValueChange={(v) =>
                                   updateItem(idx, { jenisKeringanan: v as JenisKeringanan })
                                 }
                               >
-                                <SelectTrigger className="h-9 text-xs">
+                                <SelectTrigger
+                                  className="h-9 text-xs"
+                                  aria-label={`Jenis keringanan ${formatPeriode(it.year, it.month)}`}
+                                >
                                   <SelectValue placeholder="Pilih jenis keringanan…" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -639,7 +677,7 @@ function KwitansiFormDialog({
           {/* ── total ── */}
           <div className="flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-4 py-3">
             <span className="text-sm font-medium text-slate-600">Total</span>
-            <span className="text-lg font-bold text-slate-900">{rupiahFmt.format(total)}</span>
+            <span className="text-lg font-bold text-slate-900">{formatRupiah(total)}</span>
           </div>
 
           {/* ── catatan ── */}
@@ -709,7 +747,7 @@ function DeleteConfirmDialog({
           <AlertDialogAction
             onClick={() => void handleConfirm()}
             disabled={isPending}
-            className="bg-red-600 hover:bg-red-700"
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
           >
             {isPending ? 'Menghapus…' : 'Hapus'}
           </AlertDialogAction>
@@ -730,11 +768,19 @@ export default function KwitansiPage() {
   const debouncedSearch = useDebounce(search, 300);
   const currentPage = debouncedSearch !== search ? 1 : page;
 
-  const { data, isLoading } = useKwitansiList({
-    q:     debouncedSearch || undefined,
+  const { data, isLoading, isError, error, refetch } = useKwitansiList({
+    q:     debouncedSearch.trim() || undefined,
     page:  currentPage,
     limit: 20,
   });
+  const sedangMencari = debouncedSearch.trim().length > 0;
+
+  // Halaman terakhir jadi kosong (mis. setelah menghapus) → mundur.
+  useEffect(() => {
+    if (data && data.meta.totalPages > 0 && page > data.meta.totalPages) {
+      setPage(data.meta.totalPages);
+    }
+  }, [data, page]);
 
   return (
     <div className="space-y-4">
@@ -752,8 +798,13 @@ export default function KwitansiPage() {
       <Card className="border-slate-200">
         <CardContent className="p-4">
           <div className="relative max-w-sm">
+            <Label htmlFor="kwitansi-cari" className="sr-only">
+              Cari kwitansi
+            </Label>
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
             <Input
+              id="kwitansi-cari"
+              type="search"
               className="pl-9"
               placeholder="Cari nomor, nama siswa, NIS…"
               value={search}
@@ -766,9 +817,10 @@ export default function KwitansiPage() {
       <Card className="border-slate-200">
         <CardHeader>
           <CardTitle className="text-base font-semibold">Riwayat Kwitansi</CardTitle>
-          {data && (
+          {data && !isError && (
             <CardDescription>
-              {data.meta.total} kwitansi ditemukan
+              {data.meta.total.toLocaleString('id-ID')} kwitansi
+              {sedangMencari ? ` cocok dengan "${debouncedSearch.trim()}"` : ''}
             </CardDescription>
           )}
         </CardHeader>
@@ -779,7 +831,30 @@ export default function KwitansiPage() {
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
+          ) : isError ? (
+            <div role="alert" className="flex flex-col items-center gap-3 py-10 text-center text-sm">
+              <AlertCircle className="h-8 w-8 text-destructive" aria-hidden="true" />
+              <p className="font-medium text-destructive">Gagal memuat daftar kwitansi</p>
+              <p className="text-slate-500">
+                {error instanceof Error ? error.message : 'Periksa koneksi lalu coba lagi.'}
+              </p>
+              <Button variant="outline" size="sm" onClick={() => void refetch()}>
+                Coba lagi
+              </Button>
+            </div>
           ) : !data || data.items.length === 0 ? (
+            sedangMencari ? (
+              <EmptyState
+                icon={SearchX}
+                title="Tidak ada kwitansi yang cocok"
+                description={`Tidak ditemukan kwitansi untuk "${debouncedSearch.trim()}". Periksa ejaan nama, NIS, atau nomor kwitansi.`}
+                action={
+                  <Button size="sm" variant="outline" onClick={() => { setSearch(''); setPage(1); }}>
+                    Hapus pencarian
+                  </Button>
+                }
+              />
+            ) : (
             <EmptyState
               icon={FileText}
               title="Belum ada kwitansi"
@@ -791,13 +866,14 @@ export default function KwitansiPage() {
                 </Button>
               }
             />
+            )
           ) : (
             <>
               <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
                 <Table>
                   <TableHeader>
                     <TableRow className="bg-slate-50/60">
-                      <TableHead>No Kwitansi</TableHead>
+                      <TableHead>No. Kwitansi</TableHead>
                       <TableHead>Tanggal</TableHead>
                       <TableHead>Siswa</TableHead>
                       <TableHead>Nama Pembayar</TableHead>
@@ -814,7 +890,7 @@ export default function KwitansiPage() {
                           {k.nomorKwitansi}
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-xs text-slate-600">
-                          {fmtDate(k.tanggal)}
+                          {formatTanggalNaif(k.tanggal)}
                         </TableCell>
                         <TableCell>
                           <p className="text-sm font-medium">{k.siswa.nama}</p>
@@ -829,7 +905,7 @@ export default function KwitansiPage() {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right font-mono text-sm font-semibold tabular-nums">
-                          {rupiahFmt.format(k.totalAmount + k.biayaAdm)}
+                          {formatRupiah(k.totalAmount + k.biayaAdm)}
                         </TableCell>
                         <TableCell className="text-xs text-slate-500">
                           {k.createdBy.nama}
@@ -841,6 +917,7 @@ export default function KwitansiPage() {
                               size="icon"
                               className="h-9 w-9"
                               title="Cetak PDF"
+                              aria-label={`Cetak PDF kwitansi ${k.nomorKwitansi}`}
                               onClick={() => openKwitansiPdf(k.id)}
                             >
                               <Printer className="h-4 w-4" aria-hidden="true" />
@@ -849,7 +926,8 @@ export default function KwitansiPage() {
                               variant="ghost"
                               size="icon"
                               className="h-9 w-9"
-                              title="Edit"
+                              title="Ubah"
+                              aria-label={`Ubah kwitansi ${k.nomorKwitansi}`}
                               onClick={() => setDialogMode({ kind: 'edit', kwitansi: k })}
                             >
                               <Pencil className="h-4 w-4" aria-hidden="true" />
@@ -857,8 +935,9 @@ export default function KwitansiPage() {
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-9 w-9 text-slate-400 hover:text-red-600"
+                              className="h-9 w-9 text-slate-400 hover:text-destructive"
                               title="Hapus"
+                              aria-label={`Hapus kwitansi ${k.nomorKwitansi}`}
                               onClick={() => setDeleteTarget(k)}
                             >
                               <Trash2 className="h-4 w-4" aria-hidden="true" />

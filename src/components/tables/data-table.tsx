@@ -14,7 +14,7 @@ import {
   type SortingState,
   type Table as TanstackTable,
 } from '@tanstack/react-table';
-import { ChevronLeft, ChevronRight, Inbox } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Inbox } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -38,6 +38,14 @@ interface DataTableProps<TData, TValue> {
   enableRowSelection?: boolean;
   onRowClick?: (row: TData) => void;
   className?: string;
+  /**
+   * Set `true` bila halaman sudah mem-paginasi di server dan merender pager
+   * sendiri: semua baris `data` ditampilkan dan pager bawaan disembunyikan
+   * (supaya tidak muncul dua pager yang saling bertentangan).
+   */
+  serverPaginated?: boolean;
+  /** Matikan klik-header untuk mengurutkan (default aktif untuk kolom ber-accessor). */
+  disableSorting?: boolean;
 }
 
 export function DataTable<TData, TValue>({
@@ -50,6 +58,8 @@ export function DataTable<TData, TValue>({
   enableRowSelection,
   onRowClick,
   className,
+  serverPaginated = false,
+  disableSorting = false,
 }: DataTableProps<TData, TValue>) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
@@ -67,7 +77,9 @@ export function DataTable<TData, TValue>({
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
+    getPaginationRowModel: serverPaginated ? undefined : getPaginationRowModel(),
+    manualPagination: serverPaginated,
+    enableSorting: !disableSorting,
     enableRowSelection,
   });
 
@@ -79,13 +91,48 @@ export function DataTable<TData, TValue>({
           <TableHeader>
             {table.getHeaderGroups().map((group) => (
               <TableRow key={group.id} className="bg-slate-50/60">
-                {group.headers.map((header) => (
-                  <TableHead key={header.id} className="h-10 text-xs font-medium text-slate-700">
-                    {header.isPlaceholder
-                      ? null
-                      : flexRender(header.column.columnDef.header, header.getContext())}
-                  </TableHead>
-                ))}
+                {group.headers.map((header) => {
+                  const canSort = !header.isPlaceholder && header.column.getCanSort();
+                  const sorted = header.column.getIsSorted();
+                  const content = header.isPlaceholder
+                    ? null
+                    : flexRender(header.column.columnDef.header, header.getContext());
+                  return (
+                    <TableHead
+                      key={header.id}
+                      className="h-10 text-xs font-medium text-slate-700"
+                      aria-sort={
+                        canSort
+                          ? sorted === 'asc'
+                            ? 'ascending'
+                            : sorted === 'desc'
+                              ? 'descending'
+                              : 'none'
+                          : undefined
+                      }
+                    >
+                      {canSort ? (
+                        <button
+                          type="button"
+                          onClick={header.column.getToggleSortingHandler()}
+                          className="-mx-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          title={serverPaginated ? 'Urutkan baris di halaman ini' : 'Urutkan'}
+                        >
+                          {content}
+                          {sorted === 'asc' ? (
+                            <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                          ) : sorted === 'desc' ? (
+                            <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                          ) : (
+                            <ArrowUpDown className="h-3 w-3 text-slate-300" aria-hidden="true" />
+                          )}
+                        </button>
+                      ) : (
+                        content
+                      )}
+                    </TableHead>
+                  );
+                })}
               </TableRow>
             ))}
           </TableHeader>
@@ -130,7 +177,7 @@ export function DataTable<TData, TValue>({
           </TableBody>
         </Table>
       </div>
-      <DataTablePagination table={table} />
+      {serverPaginated ? null : <DataTablePagination table={table} />}
     </div>
   );
 }

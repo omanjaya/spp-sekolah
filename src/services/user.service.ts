@@ -35,6 +35,23 @@ function isUniqueError(err: unknown): boolean {
   )
 }
 
+/** Ada super admin aktif lain selain `excludeId`? */
+async function adaSuperAdminAktifLain(excludeId: string): Promise<boolean> {
+  const others = await userRepo.findMany({
+    where: { role: 'SUPER_ADMIN', isActive: true, NOT: { id: excludeId } },
+    select: { id: true },
+    take: 1,
+  })
+  return others.length > 0
+}
+
+export interface RemoveUserResult {
+  /** `true` bila baris pengguna benar-benar dihapus. */
+  deleted: boolean
+  /** `true` bila pengguna punya riwayat sehingga hanya dinonaktifkan. */
+  deactivated: boolean
+}
+
 export const userService = {
   async list(): Promise<UserDTO[]> {
     const rows = await userRepo.list()
@@ -64,9 +81,31 @@ export const userService = {
     }
   },
 
-  async update(id: string, input: UserUpdateInput): Promise<UserDTO> {
+  /**
+   * @param actorId id pengguna yang melakukan perubahan — dipakai untuk
+   *   mencegah seseorang mengunci dirinya sendiri keluar.
+   */
+  async update(id: string, input: UserUpdateInput, actorId?: string): Promise<UserDTO> {
     const exists = await userRepo.findById(id)
     if (!exists) throw new NotFoundError('Pengguna tidak ditemukan.')
+
+    const roleBerubah = input.role !== undefined && input.role !== exists.role
+    const dinonaktifkan = input.isActive === false && exists.isActive
+    if (actorId && actorId === id && (roleBerubah || dinonaktifkan)) {
+      throw new ConflictError(
+        'Anda tidak bisa mengubah role atau menonaktifkan akun Anda sendiri. Minta Super Admin lain melakukannya.',
+      )
+    }
+    const kehilanganSuperAdmin =
+      exists.role === 'SUPER_ADMIN' &&
+      exists.isActive &&
+      ((roleBerubah && input.role !== 'SUPER_ADMIN') || dinonaktifkan)
+    if (kehilanganSuperAdmin && !(await adaSuperAdminAktifLain(id))) {
+      throw new ConflictError(
+        'Ini satu-satunya Super Admin yang aktif. Jadikan pengguna lain Super Admin terlebih dahulu.',
+      )
+    }
+
     try {
       const data: Prisma.UserUpdateInput = {}
       if (input.email !== undefined) data.email = input.email
@@ -81,11 +120,25 @@ export const userService = {
     }
   },
 
-  async remove(id: string): Promise<void> {
+  /**
+   * Hapus pengguna. Bila pengguna masih punya riwayat (import / audit log),
+   * akun TIDAK dihapus melainkan dinonaktifkan — hasilnya dilaporkan lewat
+   * `deactivated: true` (bukan error) supaya UI bisa menampilkan pesan jelas.
+   */
+  async remove(id: string, actorId?: string): Promise<RemoveUserResult> {
     const exists = await userRepo.findById(id)
     if (!exists) throw new NotFoundError('Pengguna tidak ditemukan.')
+    if (actorId && actorId === id) {
+      throw new ConflictError('Anda tidak bisa menghapus akun Anda sendiri.')
+    }
+    if (exists.role === 'SUPER_ADMIN' && exists.isActive && !(await adaSuperAdminAktifLain(id))) {
+      throw new ConflictError(
+        'Ini satu-satunya Super Admin yang aktif dan tidak bisa dihapus.',
+      )
+    }
     try {
       await userRepo.delete(id)
+      return { deleted: true, deactivated: false }
     } catch (err) {
       if (
         typeof err === 'object' &&
@@ -94,11 +147,9 @@ export const userService = {
         (err as { code?: string }).code === 'P2003'
       ) {
         // Foreign key constraint — user masih punya importBatch/auditLog.
-        // Soft-disable saja.
+        // Riwayat harus tetap utuh, jadi akun dinonaktifkan saja.
         await userRepo.setActive(id, false)
-        throw new ConflictError(
-          'Pengguna tidak bisa dihapus karena masih memiliki riwayat aksi. Sudah dinonaktifkan.',
-        )
+        return { deleted: false, deactivated: true }
       }
       throw err
     }

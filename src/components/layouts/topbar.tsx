@@ -2,7 +2,9 @@
 
 import { LogOut, Search, User } from 'lucide-react';
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
 import { signOut, useSession } from 'next-auth/react';
+import { ROLE_LABEL } from '@/lib/format';
 import { Button } from '@/components/ui/button';
 import { useCommandStore } from '@/store/command-store';
 import {
@@ -27,26 +29,27 @@ export function Topbar() {
   const initials = initialsFromName(user?.nama);
   const { setOpen } = useCommandStore();
 
-  const roleLabel: Record<string, string> = {
-    SUPER_ADMIN: 'Super Admin',
-    BENDAHARA: 'Bendahara',
-    TU: 'TU',
-    VIEWER: 'Viewer',
-  };
+  // Tampilkan pintasan sesuai OS (staf memakai Windows → Ctrl K, bukan ⌘K).
+  const [isMac, setIsMac] = useState(false);
+  useEffect(() => {
+    setIsMac(/Mac|iPhone|iPad/i.test(navigator.platform));
+  }, []);
+  const shortcut = isMac ? '⌘K' : 'Ctrl K';
 
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center gap-4 border-b border-slate-200 bg-white px-4 lg:px-6">
       <div className="flex flex-1 items-center gap-3 pl-14 lg:pl-0">
         <button
           onClick={() => setOpen(true)}
-          className="relative flex w-full max-w-sm items-center rounded-md border border-input bg-transparent px-3 py-1.5 text-sm text-slate-400 shadow-sm hover:bg-slate-50"
-          aria-label="Buka pencarian (Cmd+K)"
+          className="relative flex w-full max-w-sm items-center rounded-md border border-input bg-transparent px-3 py-1.5 text-sm text-slate-500 shadow-sm hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={`Cari siswa atau menu (${shortcut})`}
+          aria-keyshortcuts="Control+K Meta+K"
           type="button"
         >
           <Search className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Cari...</span>
+          <span className="truncate">Cari siswa (NIS/nama) atau menu…</span>
           <kbd className="ml-auto hidden rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500 lg:inline">
-            ⌘K
+            {shortcut}
           </kbd>
         </button>
       </div>
@@ -64,7 +67,7 @@ export function Topbar() {
             <div className="text-sm font-medium">{user?.nama ?? 'Pengguna'}</div>
             <div className="text-xs text-slate-500">
               {user?.email ?? '—'}
-              {user?.role ? <span className="ml-1">· {roleLabel[user.role] ?? 'Pengguna'}</span> : null}
+              {user?.role ? <span className="ml-1">· {ROLE_LABEL[user.role] ?? 'Pengguna'}</span> : null}
             </div>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />

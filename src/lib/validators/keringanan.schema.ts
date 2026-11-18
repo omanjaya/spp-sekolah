@@ -131,6 +131,8 @@ export const keringananFilterSchema = z.object({
     .max(PAGINATION.MAX_LIMIT)
     .default(PAGINATION.DEFAULT_LIMIT),
   siswaId: idSchema.optional(),
+  /** Cari NIS (awalan) atau nama siswa (mengandung). */
+  search: z.string().trim().max(200).optional(),
   jenis: z.enum(JENIS_KERINGANAN).optional(),
   year: z.coerce.number().int().min(2000).max(2100).optional(),
   month: z.coerce.number().int().min(1).max(12).optional(),
@@ -138,3 +140,38 @@ export const keringananFilterSchema = z.object({
 })
 
 export type KeringananFilterInput = z.infer<typeof keringananFilterSchema>
+
+/**
+ * Cek sebelum simpan: bulan mana yang sudah punya keringanan (akan dilewati)
+ * dan bulan mana yang sudah ada pembayarannya. Hanya membaca data.
+ */
+export const keringananCheckSchema = z.object({
+  siswaIds: z.array(idSchema).min(1).max(500),
+  periods: z.array(periodTupleSchema).min(1).max(60),
+})
+
+export type KeringananCheckInput = z.infer<typeof keringananCheckSchema>
+
+/**
+ * Hapus banyak keringanan sekaligus. Salah satu dari:
+ *  - `ids`: daftar entri yang dipilih di tabel, atau
+ *  - `match`: semua bulan milik satu siswa dengan jenis + alasan yang sama.
+ * `dryRun: true` hanya menghitung (untuk dialog konfirmasi) tanpa menghapus.
+ */
+export const keringananBulkDeleteSchema = z
+  .object({
+    ids: z.array(idSchema).min(1, 'Pilih minimal satu entri.').max(500).optional(),
+    match: z
+      .object({
+        siswaId: idSchema,
+        jenis: z.enum(JENIS_KERINGANAN),
+        alasan: z.string().max(500).nullable(),
+      })
+      .optional(),
+    dryRun: z.boolean().default(false),
+  })
+  .refine((v) => (v.ids ? !v.match : !!v.match), {
+    message: 'Kirim salah satu: daftar entri atau kriteria siswa.',
+  })
+
+export type KeringananBulkDeleteInput = z.infer<typeof keringananBulkDeleteSchema>

@@ -103,8 +103,18 @@ export const pelunasanService = {
 
     const where: Prisma.PelunasanWhereInput = {}
     if (filter.siswaId) where.siswaId = filter.siswaId
-    if (filter.angkatan !== undefined) {
-      where.siswa = { angkatan: filter.angkatan }
+    if (filter.angkatan !== undefined || filter.q) {
+      where.siswa = {
+        ...(filter.angkatan !== undefined ? { angkatan: filter.angkatan } : {}),
+        ...(filter.q
+          ? {
+              OR: [
+                { nama: { contains: filter.q, mode: 'insensitive' as const } },
+                { nis: { startsWith: filter.q } },
+              ],
+            }
+          : {}),
+      }
     }
     if (filter.tahun !== undefined) {
       const y = filter.tahun

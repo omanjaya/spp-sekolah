@@ -93,6 +93,8 @@ export const pelunasanFilterSchema = z.object({
     .max(PAGINATION.MAX_LIMIT)
     .default(PAGINATION.DEFAULT_LIMIT),
   siswaId: idSchema.optional(),
+  /** Cari berdasarkan NIS / nama siswa (server-side, lintas halaman). */
+  q: z.string().trim().max(100).optional(),
   angkatan: z.coerce.number().int().min(2000).max(2100).optional(),
   tahun: z.coerce.number().int().min(2000).max(2100).optional(),
 })

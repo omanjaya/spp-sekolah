@@ -46,6 +46,7 @@ function buildParams(filter: Partial<RefundFilterInput>): Record<string, string>
   if (filter.page !== undefined) params.page = String(filter.page);
   if (filter.limit !== undefined) params.limit = String(filter.limit);
   if (filter.siswaId) params.siswaId = filter.siswaId;
+  if (filter.q) params.q = filter.q;
   if (filter.dateFrom) params.dateFrom = filter.dateFrom instanceof Date ? filter.dateFrom.toISOString() : String(filter.dateFrom);
   if (filter.dateTo) params.dateTo = filter.dateTo instanceof Date ? filter.dateTo.toISOString() : String(filter.dateTo);
   return params;
@@ -81,11 +82,13 @@ export function useRefundCreate(
   return useMutation({
     mutationFn: (input: RefundCreateInput) =>
       apiFetch<RefundDto>('/api/v1/refund', { method: 'POST', body: input }),
+    ...options,
     onSuccess: (...args) => {
       void qc.invalidateQueries({ queryKey: ['refund'] });
+      // Refund menyentuh pembayaran asal (updatedAt) → segarkan juga.
+      void qc.invalidateQueries({ queryKey: ['pembayaran'] });
       options?.onSuccess?.(...args);
     },
-    ...options,
   });
 }
 
@@ -96,10 +99,11 @@ export function useRefundDelete(
   return useMutation({
     mutationFn: (id: string) =>
       apiFetch<{ id: string }>(`/api/v1/refund/${id}`, { method: 'DELETE' }),
+    ...options,
     onSuccess: (...args) => {
       void qc.invalidateQueries({ queryKey: ['refund'] });
+      void qc.invalidateQueries({ queryKey: ['pembayaran'] });
       options?.onSuccess?.(...args);
     },
-    ...options,
   });
 }

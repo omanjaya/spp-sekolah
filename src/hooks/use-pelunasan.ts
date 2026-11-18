@@ -46,6 +46,7 @@ function buildParams(filter: Partial<PelunasanFilterInput>) {
   if (filter.page !== undefined) params.page = filter.page;
   if (filter.limit !== undefined) params.limit = filter.limit;
   if (filter.siswaId) params.siswaId = filter.siswaId;
+  if (filter.q) params.q = filter.q;
   if (filter.angkatan !== undefined) params.angkatan = filter.angkatan;
   if (filter.tahun !== undefined) params.tahun = filter.tahun;
   return params;
@@ -88,11 +89,17 @@ export function usePelunasanCreate(
   return useMutation({
     mutationFn: (input: PelunasanCreateInput) =>
       apiFetch<PelunasanDto>('/api/v1/pelunasan', { method: 'POST', body: input }),
+    // `options` dulu, baru onSuccess — supaya invalidasi cache tidak tertimpa
+    // oleh onSuccess milik pemanggil.
+    ...options,
     onSuccess: (...args) => {
       void qc.invalidateQueries({ queryKey: ['pelunasan'] });
+      // Pelunasan mengubah status lunas siswa → segarkan detail siswa & laporan.
+      void qc.invalidateQueries({ queryKey: ['siswa'] });
+      void qc.invalidateQueries({ queryKey: ['pembayaran'] });
+      void qc.invalidateQueries({ queryKey: ['reports'] });
       options?.onSuccess?.(...args);
     },
-    ...options,
   });
 }
 
@@ -107,11 +114,17 @@ export function usePelunasanUpdate(
   return useMutation({
     mutationFn: ({ id, data }) =>
       apiFetch<PelunasanDto>(`/api/v1/pelunasan/${id}`, { method: 'PATCH', body: data }),
+    // `options` dulu, baru onSuccess — supaya invalidasi cache tidak tertimpa
+    // oleh onSuccess milik pemanggil.
+    ...options,
     onSuccess: (...args) => {
       void qc.invalidateQueries({ queryKey: ['pelunasan'] });
+      // Pelunasan mengubah status lunas siswa → segarkan detail siswa & laporan.
+      void qc.invalidateQueries({ queryKey: ['siswa'] });
+      void qc.invalidateQueries({ queryKey: ['pembayaran'] });
+      void qc.invalidateQueries({ queryKey: ['reports'] });
       options?.onSuccess?.(...args);
     },
-    ...options,
   });
 }
 
@@ -122,10 +135,16 @@ export function usePelunasanDelete(
   return useMutation({
     mutationFn: (id: string) =>
       apiFetch<{ id: string }>(`/api/v1/pelunasan/${id}`, { method: 'DELETE' }),
+    // `options` dulu, baru onSuccess — supaya invalidasi cache tidak tertimpa
+    // oleh onSuccess milik pemanggil.
+    ...options,
     onSuccess: (...args) => {
       void qc.invalidateQueries({ queryKey: ['pelunasan'] });
+      // Pelunasan mengubah status lunas siswa → segarkan detail siswa & laporan.
+      void qc.invalidateQueries({ queryKey: ['siswa'] });
+      void qc.invalidateQueries({ queryKey: ['pembayaran'] });
+      void qc.invalidateQueries({ queryKey: ['reports'] });
       options?.onSuccess?.(...args);
     },
-    ...options,
   });
 }

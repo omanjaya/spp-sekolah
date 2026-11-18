@@ -20,6 +20,11 @@ export interface TahunAjaranFormProps {
   onCancel?: () => void;
   submitLabel?: string;
   isSubmitting?: boolean;
+  /**
+   * Tampilkan saklar "jadikan aktif". Matikan saat mengedit: pengaktifan
+   * dilakukan lewat tombol "Aktifkan" di daftar (dengan konfirmasi).
+   */
+  showActiveToggle?: boolean;
 }
 
 export function TahunAjaranForm({
@@ -28,6 +33,7 @@ export function TahunAjaranForm({
   onCancel,
   submitLabel = 'Simpan',
   isSubmitting,
+  showActiveToggle = true,
 }: TahunAjaranFormProps) {
   const thisYear = new Date().getFullYear();
   const form = useForm<TahunAjaranCreateInput>({
@@ -57,7 +63,7 @@ export function TahunAjaranForm({
 
   return (
     <form onSubmit={handleSubmit(async (v) => onSubmit(v))} className="space-y-4">
-      <FormFieldWrapper label="Kode" required hint="Format YYYY/YYYY" error={errors.kode?.message}>
+      <FormFieldWrapper label="Kode" required hint="Format TTTT/TTTT, mis. 2026/2027" error={errors.kode?.message}>
         <Input {...register('kode')} className="font-mono" />
       </FormFieldWrapper>
 
@@ -80,9 +86,9 @@ export function TahunAjaranForm({
       </div>
 
       <FormFieldWrapper
-        label="Nominal Sumbangan Komite Default"
+        label="Nominal Sumbangan Komite per Bulan"
         required
-        hint="Nominal per bulan untuk tahun ajaran ini."
+        hint="Nominal standar per bulan untuk tahun ajaran ini."
         error={errors.nominalSppDefault?.message}
       >
         <CurrencyInput
@@ -91,18 +97,25 @@ export function TahunAjaranForm({
         />
       </FormFieldWrapper>
 
-      <div className="flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
-        <div className="space-y-0.5">
-          <div className="text-sm font-medium text-slate-900">Aktifkan tahun ajaran ini</div>
-          <p className="text-xs text-slate-500">
-            Hanya satu tahun ajaran yang bisa aktif pada satu waktu.
-          </p>
+      {showActiveToggle ? (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+          <div className="space-y-0.5">
+            <label htmlFor="ta-aktif" className="text-sm font-medium text-slate-900">
+              Jadikan tahun ajaran aktif
+            </label>
+            <p id="ta-aktif-hint" className="text-xs text-slate-500">
+              Hanya satu tahun ajaran yang aktif. Ringkasan, tunggakan, dan laporan akan berpindah
+              ke tahun ajaran ini.
+            </p>
+          </div>
+          <Switch
+            id="ta-aktif"
+            aria-describedby="ta-aktif-hint"
+            checked={!!isActive}
+            onCheckedChange={(v) => setValue('isActive', v, { shouldDirty: true })}
+          />
         </div>
-        <Switch
-          checked={!!isActive}
-          onCheckedChange={(v) => setValue('isActive', v, { shouldDirty: true })}
-        />
-      </div>
+      ) : null}
 
       <div className="flex items-center justify-end gap-2 pt-2">
         {onCancel ? (

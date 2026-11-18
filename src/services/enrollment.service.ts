@@ -8,6 +8,24 @@ import type {
   EnrollmentFilterInput,
 } from '@/lib/validators/enrollment.schema'
 import type { BulkResult, EnrollmentDTO } from '@/types/domain'
+import { auditLogRepo } from '@/repositories/audit-log.repo'
+import { invalidateMatrixCache } from '@/services/matrix-data.service'
+
+export interface PindahRombelResult {
+  enrollment: EnrollmentDTO
+  dari: string
+  ke: string
+  /** Jumlah baris master Tagihan BPD yang kelasnya ikut diperbarui. */
+  tagihanDiperbarui: number
+}
+
+/** "XI.12" → { kelas: "XI.", jurusan: "12" } — format kolom kelas/jurusan file BPD. */
+function kelasJurusanBpd(rombel: { grade: string; kode: string }): { kelas: string; jurusan: string } {
+  return {
+    kelas: `${rombel.grade}.`,
+    jurusan: rombel.kode.replace(/^(X|XI|XII)\./, '') || '-',
+  }
+}
 
 type EnrollmentWithRelations = Enrollment & {
   siswa?: Siswa | null
@@ -83,7 +101,10 @@ export const enrollmentService = {
       prisma.enrollment.findMany({
         where,
         include: { siswa: true, rombel: true, tahunAjaran: true },
-        orderBy: [{ createdAt: 'desc' }],
+        // Daftar anggota rombel diurutkan nama supaya mudah dicari.
+        orderBy: input.rombelId
+          ? [{ siswa: { nama: 'asc' } }]
+          : [{ tahunAjaran: { tahunMulai: 'desc' } }, { createdAt: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -197,20 +218,86 @@ export const enrollmentService = {
     return result
   },
 
-  async pindahRombel(enrollmentId: string, newRombelId: string): Promise<EnrollmentDTO> {
-    const enrollment = await prisma.enrollment.findUnique({ where: { id: enrollmentId } })
-    if (!enrollment) throw new NotFoundError('Enrollment tidak ditemukan.')
+  /**
+   * Pindahkan satu siswa ke rombel lain di tahun ajaran yang sama.
+   *
+   * - Enrollment di-UPDATE (riwayat tahun lain tidak disentuh, tidak ada yang dihapus).
+   * - Baris master Tagihan BPD siswa itu pada periode tahun ajaran tersebut
+   *   ikut diperbarui kolom kelas/jurusannya, supaya file tagihan yang
+   *   di-download untuk BPD memuat kelas yang benar.
+   * - Dicatat di Audit Log bila `actorUserId` diberikan.
+   */
+  async pindahRombel(
+    enrollmentId: string,
+    newRombelId: string,
+    actorUserId?: string,
+  ): Promise<PindahRombelResult> {
+    const enrollment = await prisma.enrollment.findUnique({
+      where: { id: enrollmentId },
+      include: { siswa: true, rombel: true, tahunAjaran: true },
+    })
+    if (!enrollment) throw new NotFoundError('Data kelas siswa (enrollment) tidak ditemukan.')
     const rombel = await prisma.rombel.findUnique({ where: { id: newRombelId } })
     if (!rombel) throw new NotFoundError('Rombel tujuan tidak ditemukan.')
     if (rombel.tahunAjaranId !== enrollment.tahunAjaranId) {
       throw new ConflictError('Rombel tujuan berada di tahun ajaran berbeda.')
     }
-    const updated = await prisma.enrollment.update({
-      where: { id: enrollmentId },
-      data: { rombelId: newRombelId },
-      include: { siswa: true, rombel: true, tahunAjaran: true },
+    if (rombel.id === enrollment.rombelId) {
+      throw new ConflictError('Siswa sudah berada di rombel tersebut.')
+    }
+
+    const { kelas, jurusan } = kelasJurusanBpd(rombel)
+    const ta = enrollment.tahunAjaran
+
+    const { updated, tagihanDiperbarui } = await prisma.$transaction(async (tx) => {
+      const updatedRow = await tx.enrollment.update({
+        where: { id: enrollmentId },
+        data: { rombelId: newRombelId },
+        include: { siswa: true, rombel: true, tahunAjaran: true },
+      })
+      // Tagihan periode Juli (tahunMulai) – Juni (tahunAkhir) milik tahun ajaran ini.
+      const tagihan = await tx.tagihanBpdMaster.updateMany({
+        where: {
+          nis: enrollment.siswa.nis,
+          OR: [
+            { tahun: ta.tahunMulai, bulan: { gte: 7 } },
+            { tahun: ta.tahunAkhir, bulan: { lte: 6 } },
+          ],
+        },
+        data: { kelas, jurusan },
+      })
+      return { updated: updatedRow, tagihanDiperbarui: tagihan.count }
     })
-    return toDTO(updated)
+
+    if (actorUserId) {
+      await auditLogRepo.create({
+        user: { connect: { id: actorUserId } },
+        action: 'ENROLLMENT_PINDAH_ROMBEL',
+        entity: 'Enrollment',
+        entityId: enrollmentId,
+        metadata: {
+          siswaId: enrollment.siswaId,
+          nis: enrollment.siswa.nis,
+          nama: enrollment.siswa.nama,
+          tahunAjaran: ta.kode,
+          from: enrollment.rombel.kode,
+          fromRombelId: enrollment.rombelId,
+          to: rombel.kode,
+          toRombelId: rombel.id,
+          tagihanBpdDiperbarui: tagihanDiperbarui,
+        },
+      })
+    }
+
+    // Matriks pembayaran di-cache per angkatan dan memuat rombel siswa.
+    invalidateMatrixCache(enrollment.siswa.angkatan)
+
+    return {
+      enrollment: toDTO(updated),
+      dari: enrollment.rombel.kode,
+      ke: rombel.kode,
+      tagihanDiperbarui,
+    }
   },
 
   async remove(id: string): Promise<void> {

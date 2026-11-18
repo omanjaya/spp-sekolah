@@ -5,19 +5,29 @@ import { Loader2 } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 
 import { FormFieldWrapper } from '@/components/forms/form-field-wrapper';
+import { PasswordInput, PETUNJUK_KATA_SANDI } from '@/components/forms/password-input';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import {
   selfChangePasswordSchema,
   type SelfChangePasswordInput,
 } from '@/lib/validators/user.schema';
 
 export interface ChangePasswordFormProps {
-  onSubmit: (values: SelfChangePasswordInput) => Promise<void> | void;
+  /**
+   * Kembalikan `false` bila penyimpanan gagal supaya isian TIDAK dikosongkan
+   * (pengguna cukup membetulkan kolom yang salah). Nilai lain = berhasil.
+   */
+  onSubmit: (values: SelfChangePasswordInput) => Promise<boolean | void> | boolean | void;
   isSubmitting?: boolean;
+  /** Pesan error dari server untuk kolom "kata sandi saat ini". */
+  currentPasswordError?: string;
 }
 
-export function ChangePasswordForm({ onSubmit, isSubmitting }: ChangePasswordFormProps) {
+export function ChangePasswordForm({
+  onSubmit,
+  isSubmitting,
+  currentPasswordError,
+}: ChangePasswordFormProps) {
   const form = useForm<SelfChangePasswordInput>({
     resolver: zodResolver(selfChangePasswordSchema),
     defaultValues: {
@@ -37,26 +47,34 @@ export function ChangePasswordForm({ onSubmit, isSubmitting }: ChangePasswordFor
   return (
     <form
       onSubmit={handleSubmit(async (v) => {
-        await onSubmit(v);
-        reset();
+        const ok = await onSubmit(v);
+        if (ok !== false) reset();
       })}
       className="space-y-4"
     >
-      <FormFieldWrapper label="Kata sandi saat ini" required error={errors.currentPassword?.message}>
-        <Input type="password" autoComplete="current-password" {...register('currentPassword')} />
+      <FormFieldWrapper
+        label="Kata sandi saat ini"
+        required
+        error={errors.currentPassword?.message ?? currentPasswordError}
+      >
+        <PasswordInput autoComplete="current-password" {...register('currentPassword')} />
       </FormFieldWrapper>
 
       <FormFieldWrapper
         label="Kata sandi baru"
         required
-        hint="Minimal 10 karakter, mengandung huruf kapital, kecil, dan angka."
+        hint={PETUNJUK_KATA_SANDI}
         error={errors.newPassword?.message}
       >
-        <Input type="password" autoComplete="new-password" {...register('newPassword')} />
+        <PasswordInput autoComplete="new-password" {...register('newPassword')} />
       </FormFieldWrapper>
 
-      <FormFieldWrapper label="Konfirmasi kata sandi" required error={errors.confirmPassword?.message}>
-        <Input type="password" autoComplete="new-password" {...register('confirmPassword')} />
+      <FormFieldWrapper
+        label="Ulangi kata sandi baru"
+        required
+        error={errors.confirmPassword?.message}
+      >
+        <PasswordInput autoComplete="new-password" {...register('confirmPassword')} />
       </FormFieldWrapper>
 
       <div className="flex items-center justify-end gap-2 pt-2">

@@ -2,6 +2,7 @@
 
 import {
   AlertCircle,
+  ArrowLeftRight,
   Award,
   CreditCard,
   LayoutGrid,
@@ -12,7 +13,10 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
+import { useSession } from 'next-auth/react';
 import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { toast } from 'sonner';
 
 import { PageHeader } from '@/components/layouts/page-header';
 import { Button } from '@/components/ui/button';
@@ -20,14 +24,33 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  PindahRombelDialog,
+  type PindahRombelTarget,
+} from '@/components/forms/pindah-rombel-dialog';
+import { RombelCombobox } from '@/components/combobox/rombel-combobox';
+import { useDaftarRombel, useSiswaEnrollments } from '@/hooks/use-enrollment';
+import { useTahunAjaranList } from '@/hooks/use-tahun-ajaran';
 import { useSiswaDetail } from '@/hooks/use-siswa';
+import {
+  NAMA_BULAN_SINGKAT,
+  STATUS_SISWA_LABEL,
+  SUMBER_PEMBAYARAN_LABEL,
+  formatPeriode,
+  formatRupiah,
+  formatTanggalNaif,
+  labelJenisKeringanan,
+  periodeSekarangWita,
+} from '@/lib/format';
+import { cn } from '@/lib/utils';
+import type { SiswaDTO } from '@/types/domain';
 import type { MatrixData, MatrixCell } from '@/services/matrix-data.service';
 import type { PembayaranDto } from '@/services/pembayaran.service';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const MONTH_NAMES = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-const MONTH_SHORTS = ['', 'J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+/** Urutan bulan dalam satu tahun ajaran: Juli … Juni. */
+const BULAN_TAHUN_AJARAN = [7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6] as const;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -44,32 +67,22 @@ function Field({ label, value }: { label: string; value: string | number | null 
   );
 }
 
+/** Periode pendek untuk tabel: "Nov 2026". */
 function formatPeriod(year: number, month: number): string {
-  return `${MONTH_NAMES[month] ?? month} ${year}`;
+  return formatPeriode(year, month, true);
 }
 
-function formatDate(iso: string): string {
-  // Stored sebagai wall-clock WIB tanpa TZ — pakai UTC getter biar tampilkan asli.
-  const d = new Date(iso);
-  return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${d.getUTCFullYear()}`;
-}
+// `tanggalTransaksi` disimpan sebagai jam dinding WITA tanpa zona waktu, jadi
+// diformat dengan helper *Naif* (komponen UTC = jam WITA). Jangan dikonversi.
+const formatDate = formatTanggalNaif;
 
 function formatDateShort(iso: string | Date): string {
   const d = typeof iso === 'string' ? new Date(iso) : iso;
   return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCFullYear()).slice(2)}`;
 }
 
-function formatRupiah(n: number): string {
-  return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(n);
-}
-
 function sourceLabel(source: PembayaranDto['source']): string {
-  switch (source) {
-    case 'IMPORT_EXCEL': return 'Import';
-    case 'PASTE_SPREADSHEET': return 'Paste';
-    case 'MANUAL': return 'Manual';
-    default: return source;
-  }
+  return SUMBER_PEMBAYARAN_LABEL[source] ?? source;
 }
 
 function periodKey(year: number, month: number): string {
@@ -80,9 +93,9 @@ function periodKey(year: number, month: number): string {
 
 function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <Card className="border-red-200 bg-red-50/60">
+    <Card className="border-destructive/30 bg-destructive/5" role="alert">
       <CardContent className="flex items-center justify-between gap-4 p-5">
-        <div className="flex items-center gap-3 text-sm text-red-700">
+        <div className="flex items-center gap-3 text-sm text-destructive">
           <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
           {message}
         </div>
@@ -97,9 +110,12 @@ function LoadError({ message, onRetry }: { message: string; onRetry: () => void 
 
 function CatatanBanner({ catatan }: { catatan: string }) {
   return (
-    <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-      <StickyNote className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
-      <span>{catatan}</span>
+    <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-slate-800">
+      <StickyNote className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+      <span>
+        <span className="font-semibold">Catatan siswa: </span>
+        {catatan}
+      </span>
     </div>
   );
 }
@@ -148,6 +164,9 @@ function PembayaranTab({ siswaId, catatanSiswa }: { siswaId: string; catatanSisw
   }
 
   const items = query.data ?? [];
+  // Pembayaran yang dibatalkan tetap ditampilkan (ditandai), tapi TIDAK dihitung.
+  const aktif = items.filter((p) => p.statusBayar !== 'DIBATALKAN');
+  const jumlahBatal = items.length - aktif.length;
 
   return (
     <div className="space-y-3">
@@ -165,20 +184,26 @@ function PembayaranTab({ siswaId, catatanSiswa }: { siswaId: string; catatanSisw
           {/* Summary */}
           <div className="flex flex-wrap gap-2 text-sm">
             <div className="rounded-md border border-slate-200 bg-white px-3 py-1.5">
-              <span className="text-slate-500">Transaksi</span>
-              <span className="ml-1.5 font-semibold text-slate-900">{items.length}</span>
+              <span className="text-slate-500">Transaksi terbayar</span>
+              <span className="ml-1.5 font-semibold text-slate-900">{aktif.length}</span>
             </div>
+            {jumlahBatal > 0 ? (
+              <div className="rounded-md border border-slate-200 bg-white px-3 py-1.5">
+                <span className="text-slate-500">Dibatalkan (tidak dihitung)</span>
+                <span className="ml-1.5 font-semibold text-slate-900">{jumlahBatal}</span>
+              </div>
+            ) : null}
             <div className="rounded-md border border-slate-200 bg-white px-3 py-1.5">
-              <span className="text-slate-500">Total</span>
+              <span className="text-slate-500">Total terbayar</span>
               <span className="ml-1.5 font-semibold text-slate-900">
-                {formatRupiah(items.reduce((s, p) => s + p.amount, 0))}
+                {formatRupiah(aktif.reduce((s, p) => s + p.amount, 0))}
               </span>
             </div>
-            {items.some(p => p.biayaAdm > 0) && (
+            {aktif.some(p => p.biayaAdm > 0) && (
               <div className="rounded-md border border-slate-200 bg-white px-3 py-1.5">
-                <span className="text-slate-500">Adm</span>
+                <span className="text-slate-500">Biaya admin</span>
                 <span className="ml-1.5 font-semibold text-slate-900">
-                  {formatRupiah(items.reduce((s, p) => s + p.biayaAdm, 0))}
+                  {formatRupiah(aktif.reduce((s, p) => s + p.biayaAdm, 0))}
                 </span>
               </div>
             )}
@@ -190,9 +215,10 @@ function PembayaranTab({ siswaId, catatanSiswa }: { siswaId: string; catatanSisw
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-600">
                 <tr>
                   <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">Periode</th>
+                  <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">Status</th>
                   <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">Tgl Transaksi</th>
                   <th className="border-b border-slate-200 px-3 py-2 text-right font-medium">Nominal</th>
-                  <th className="border-b border-slate-200 px-3 py-2 text-right font-medium">Adm</th>
+                  <th className="border-b border-slate-200 px-3 py-2 text-right font-medium">Biaya Admin</th>
                   <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">No Bukti</th>
                   <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">Teller</th>
                   <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">Sumber</th>
@@ -200,15 +226,30 @@ function PembayaranTab({ siswaId, catatanSiswa }: { siswaId: string; catatanSisw
                 </tr>
               </thead>
               <tbody>
-                {items.map((p, i) => (
-                  <tr key={p.id} className={i % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'}>
+                {items.map((p, i) => {
+                  const batal = p.statusBayar === 'DIBATALKAN';
+                  return (
+                  <tr
+                    key={p.id}
+                    className={cn(i % 2 === 1 ? 'bg-slate-50/40' : 'bg-white', batal && 'text-slate-400')}
+                  >
                     <td className="border-b border-slate-100 px-3 py-2 font-mono text-xs font-semibold text-slate-800">
                       {formatPeriod(p.periodYear, p.periodMonth)}
+                    </td>
+                    <td className="border-b border-slate-100 px-3 py-2">
+                      <Badge variant={batal ? 'destructive' : 'success'} className="text-[10px]">
+                        {batal ? 'Dibatalkan' : 'Terbayar'}
+                      </Badge>
                     </td>
                     <td className="border-b border-slate-100 px-3 py-2 font-mono text-xs text-slate-600">
                       {formatDate(p.tanggalTransaksi)}
                     </td>
-                    <td className="border-b border-slate-100 px-3 py-2 text-right font-mono text-xs text-slate-900">
+                    <td
+                      className={cn(
+                        'border-b border-slate-100 px-3 py-2 text-right font-mono text-xs text-slate-900',
+                        batal && 'text-slate-400 line-through',
+                      )}
+                    >
                       {formatRupiah(p.amount)}
                     </td>
                     <td className="border-b border-slate-100 px-3 py-2 text-right font-mono text-xs text-slate-500">
@@ -233,7 +274,8 @@ function PembayaranTab({ siswaId, catatanSiswa }: { siswaId: string; catatanSisw
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -254,34 +296,72 @@ function getAcademicYearPeriods(tahunAjaranKode: string): Array<{ year: number; 
   return periods;
 }
 
-function MatrixCellView({ cell }: { cell: MatrixCell | undefined }) {
+/** Kode pendek di sel matriks; nama lengkapnya dari `labelJenisKeringanan`. */
+const KODE_KERINGANAN: Record<string, string> = {
+  JUARA_UMUM: 'JU',
+  JUARA: 'JR',
+  OSN: 'OSN',
+  BEASISWA: 'BEA',
+  KELUARGA_TIDAK_MAMPU: 'KTM',
+  PINDAHAN: 'PDH',
+  IJAZAH: 'IJZ',
+  LAINNYA: 'BBS',
+};
+
+/** Nama yang tampil di legenda/tooltip. LAINNYA = dibebaskan dengan alasan lain. */
+function namaKeringanan(jenis: string): string {
+  return jenis === 'LAINNYA' ? 'Bebas (alasan lain)' : labelJenisKeringanan(jenis);
+}
+
+const SEL_DASAR = 'border border-slate-200 px-1 py-1 text-center text-[10px] whitespace-nowrap';
+
+function MatrixCellView({
+  cell,
+  year,
+  month,
+}: {
+  cell: MatrixCell | undefined;
+  year: number;
+  month: number;
+}) {
+  const periode = formatPeriode(year, month);
   if (!cell || cell.status === 'BELUM') {
+    const now = periodeSekarangWita();
+    const sudahJatuhTempo = year * 12 + month <= now.year * 12 + now.month;
+    if (sudahJatuhTempo) {
+      return (
+        <td
+          className={cn(SEL_DASAR, 'bg-destructive/10 font-semibold text-destructive')}
+          title={`${periode}: belum dibayar`}
+        >
+          Belum
+        </td>
+      );
+    }
     return (
-      <td className="border border-slate-100 px-1 py-1 text-center text-[10px] text-slate-300">
-        –
+      <td className={cn(SEL_DASAR, 'text-slate-500')} title={`${periode}: belum jatuh tempo`}>
+        <span aria-hidden="true">·</span>
+        <span className="sr-only">Belum jatuh tempo</span>
       </td>
     );
   }
   if (cell.status === 'LUNAS') {
     return (
-      <td className="border border-slate-100 bg-green-50 px-1 py-1 text-center text-[10px] text-green-700">
-        {cell.date ? formatDateShort(cell.date) : '✓'}
+      <td
+        className={cn(SEL_DASAR, 'bg-success/10 text-slate-800')}
+        title={`${periode}: lunas${cell.date ? ` pada ${formatTanggalNaif(cell.date)}` : ''}`}
+      >
+        {cell.date ? formatDateShort(cell.date) : 'Lunas'}
       </td>
     );
   }
-  // Keringanan
-  const badge: Record<string, { label: string; cls: string }> = {
-    JUARA_UMUM: { label: 'J.UMM', cls: 'bg-yellow-50 text-yellow-700' },
-    JUARA: { label: 'JRA', cls: 'bg-amber-50 text-amber-700' },
-    OSN: { label: 'OSN', cls: 'bg-blue-50 text-blue-700' },
-    BEASISWA: { label: 'BEA', cls: 'bg-purple-50 text-purple-700' },
-    KELUARGA_TIDAK_MAMPU: { label: 'KTM', cls: 'bg-orange-50 text-orange-700' },
-    LAINNYA: { label: 'BEBA', cls: 'bg-slate-100 text-slate-600' },
-  };
-  const b = badge[cell.status] ?? { label: cell.status, cls: 'bg-slate-100 text-slate-600' };
+  // Keringanan — dibedakan dengan kode teks, bukan warna saja.
   return (
-    <td className={`border border-slate-100 px-1 py-1 text-center text-[10px] font-semibold ${b.cls}`}>
-      {b.label}
+    <td
+      className={cn(SEL_DASAR, 'bg-secondary font-semibold text-secondary-foreground')}
+      title={`${periode}: ${namaKeringanan(cell.status)}`}
+    >
+      {KODE_KERINGANAN[cell.status] ?? cell.status}
     </td>
   );
 }
@@ -302,19 +382,16 @@ function SingleStudentMatrix({ data }: { data: MatrixData }) {
               <th className="border border-slate-200 px-3 py-2 text-left text-xs font-medium text-slate-600">
                 Kelas
               </th>
-              {/* 12 month header cells */}
-              {Array.from({ length: 12 }, (_, i) => {
-                // Academic year months: Jul(7)..Des(12), Jan(1)..Jun(6)
-                const month = i < 6 ? i + 7 : i - 5;
-                return (
-                  <th
-                    key={i}
-                    className="border border-slate-200 px-1 py-2 text-center text-[10px] font-medium text-slate-500 min-w-[40px]"
-                  >
-                    {MONTH_SHORTS[month]}
-                  </th>
-                );
-              })}
+              {/* 12 bulan tahun ajaran: Jul … Jun */}
+              {BULAN_TAHUN_AJARAN.map((month) => (
+                <th
+                  key={month}
+                  scope="col"
+                  className="min-w-[48px] border border-slate-200 px-1 py-2 text-center text-[10px] font-medium text-slate-600"
+                >
+                  {NAMA_BULAN_SINGKAT[month - 1]}
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -335,7 +412,12 @@ function SingleStudentMatrix({ data }: { data: MatrixData }) {
                     ) : null}
                   </td>
                   {periods.map((p) => (
-                    <MatrixCellView key={periodKey(p.year, p.month)} cell={cells[periodKey(p.year, p.month)]} />
+                    <MatrixCellView
+                      key={periodKey(p.year, p.month)}
+                      cell={cells[periodKey(p.year, p.month)]}
+                      year={p.year}
+                      month={p.month}
+                    />
                   ))}
                 </tr>
               );
@@ -344,15 +426,30 @@ function SingleStudentMatrix({ data }: { data: MatrixData }) {
         </table>
       </div>
 
-      {/* Legend */}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-500">
-        <span className="flex items-center gap-1"><span className="inline-block h-3 w-5 rounded-sm bg-green-50 ring-1 ring-green-200" /> Lunas</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-3 w-5 rounded-sm bg-yellow-50 ring-1 ring-yellow-200" /> Juara Umum</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-3 w-5 rounded-sm bg-amber-50 ring-1 ring-amber-200" /> Juara</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-3 w-5 rounded-sm bg-blue-50 ring-1 ring-blue-200" /> OSN</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-3 w-5 rounded-sm bg-orange-50 ring-1 ring-orange-200" /> Kurang Mampu</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-3 w-5 rounded-sm bg-slate-100 ring-1 ring-slate-200" /> Bebas Sumbangan Komite</span>
-        <span className="flex items-center gap-1 text-slate-300">– Belum</span>
+      {/* Keterangan — lengkap untuk semua isi sel */}
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-slate-600">
+        <span className="flex items-center gap-1.5">
+          <span className="rounded-sm bg-success/10 px-1.5 py-0.5 text-[10px] ring-1 ring-success/30">tgl</span>
+          Lunas (tanggal bayar)
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="rounded-sm bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive ring-1 ring-destructive/30">
+            Belum
+          </span>
+          Belum dibayar
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="rounded-sm px-1.5 py-0.5 text-[10px] ring-1 ring-slate-200">·</span>
+          Belum jatuh tempo
+        </span>
+        {Object.entries(KODE_KERINGANAN).map(([jenis, kode]) => (
+          <span key={jenis} className="flex items-center gap-1.5">
+            <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[10px] font-semibold text-secondary-foreground ring-1 ring-slate-200">
+              {kode}
+            </span>
+            {namaKeringanan(jenis)}
+          </span>
+        ))}
       </div>
     </div>
   );
@@ -412,7 +509,7 @@ interface KeringananDto {
   periodMonth: number;
   jenis: string;
   persentase: number;
-  catatan: string | null;
+  alasan: string | null;
 }
 
 async function fetchKeringanan(siswaId: string): Promise<KeringananDto[]> {
@@ -423,15 +520,6 @@ async function fetchKeringanan(siswaId: string): Promise<KeringananDto[]> {
   return json.data ?? [];
 }
 
-const KERINGANAN_MAP: Record<string, { label: string; cls: string }> = {
-  JUARA_UMUM: { label: 'Juara Umum', cls: 'bg-yellow-50 text-yellow-700 ring-yellow-200' },
-  JUARA: { label: 'Juara', cls: 'bg-amber-50 text-amber-700 ring-amber-200' },
-  OSN: { label: 'OSN', cls: 'bg-blue-50 text-blue-700 ring-blue-200' },
-  BEASISWA: { label: 'Beasiswa', cls: 'bg-purple-50 text-purple-700 ring-purple-200' },
-  KELUARGA_TIDAK_MAMPU: { label: 'Kurang Mampu', cls: 'bg-orange-50 text-orange-700 ring-orange-200' },
-  LAINNYA: { label: 'Bebas Sumbangan Komite', cls: 'bg-slate-50 text-slate-700 ring-slate-200' },
-};
-
 function KeringananTab({ siswaId }: { siswaId: string }) {
   const query = useQuery<KeringananDto[]>({
     queryKey: ['keringanan', 'siswa', siswaId],
@@ -441,23 +529,35 @@ function KeringananTab({ siswaId }: { siswaId: string }) {
   });
 
   const items = query.data ?? [];
+  // Menu Keringanan hanya untuk Super Admin (lihat middleware.ts).
+  const { data: session } = useSession();
+  const bolehKelola = session?.user?.role === 'SUPER_ADMIN';
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <p className="text-sm text-slate-500">
-          {query.isLoading ? 'Memuat...' : `${items.length} data keringanan`}
+          {query.isLoading
+            ? 'Memuat...'
+            : query.isError
+              ? ''
+              : `${items.length} bulan dengan keringanan`}
         </p>
-        <Button asChild variant="outline" size="sm">
-          <Link href={`/keringanan?siswaId=${siswaId}`}>
-            <Award className="mr-1.5 h-3.5 w-3.5" />
-            Kelola Keringanan
-          </Link>
-        </Button>
+        {bolehKelola ? (
+          <Button asChild variant="outline" size="sm">
+            <Link href={`/keringanan?siswaId=${siswaId}`}>
+              <Award className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Tambah / Kelola Keringanan
+            </Link>
+          </Button>
+        ) : null}
       </div>
 
       {query.isError ? (
-        <LoadError message="Gagal memuat data keringanan." onRetry={() => void query.refetch()} />
+        <LoadError
+          message={query.error instanceof Error ? query.error.message : 'Gagal memuat data keringanan.'}
+          onRetry={() => void query.refetch()}
+        />
       ) : items.length === 0 && !query.isLoading ? (
         <Card>
           <CardContent className="flex min-h-[120px] items-center justify-center text-sm text-slate-500">
@@ -471,29 +571,28 @@ function KeringananTab({ siswaId }: { siswaId: string }) {
               <tr>
                 <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">Periode</th>
                 <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">Jenis</th>
-                <th className="border-b border-slate-200 px-3 py-2 text-right font-medium">Diskon</th>
-                <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">Catatan</th>
+                <th className="border-b border-slate-200 px-3 py-2 text-right font-medium">Potongan</th>
+                <th className="border-b border-slate-200 px-3 py-2 text-left font-medium">Alasan</th>
               </tr>
             </thead>
             <tbody>
               {items.map((k, i) => {
-                const cfg = KERINGANAN_MAP[k.jenis] ?? { label: k.jenis, cls: 'bg-slate-50 text-slate-700 ring-slate-200' };
                 return (
                   <tr key={k.id} className={i % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'}>
                     <td className="border-b border-slate-100 px-3 py-2 font-mono text-xs font-semibold text-slate-800">
                       {formatPeriod(k.periodYear, k.periodMonth)}
                     </td>
                     <td className="border-b border-slate-100 px-3 py-2">
-                      <span className={`inline-flex items-center rounded-sm px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ${cfg.cls}`}>
-                        {cfg.label}
-                      </span>
+                      <Badge variant="secondary" className="text-[10px]">
+                        {labelJenisKeringanan(k.jenis)}
+                      </Badge>
                     </td>
                     <td className="border-b border-slate-100 px-3 py-2 text-right font-mono text-xs text-slate-700">
                       {k.persentase}%
                     </td>
                     <td className="border-b border-slate-100 px-3 py-2 max-w-[240px] text-xs text-slate-600">
-                      {k.catatan
-                        ? <span className="block truncate" title={k.catatan}>{k.catatan}</span>
+                      {k.alasan
+                        ? <span className="block truncate" title={k.alasan}>{k.alasan}</span>
                         : <span className="text-slate-300">—</span>
                       }
                     </td>
@@ -508,12 +607,166 @@ function KeringananTab({ siswaId }: { siswaId: string }) {
   );
 }
 
+// ─── Kelas / rombel ───────────────────────────────────────────────────────────
+
+function RiwayatKelasCard({
+  siswa,
+  onPindah,
+}: {
+  siswa: SiswaDTO;
+  onPindah: (target: PindahRombelTarget) => void;
+}) {
+  const query = useSiswaEnrollments(siswa.id);
+  const items = query.data?.items ?? [];
+
+  // Siswa belum punya kelas di tahun ajaran aktif → tawarkan pendaftaran langsung.
+  const tahunAjaran = useTahunAjaranList();
+  const taAktif = tahunAjaran.data?.find((t) => t.isActive) ?? null;
+  const belumDiTaAktif =
+    !!taAktif && query.isSuccess && !items.some((e) => e.tahunAjaranId === taAktif.id);
+  const [rombelBaru, setRombelBaru] = useState<{ id: string; kode: string } | null>(null);
+  const daftar = useDaftarRombel();
+
+  async function handleDaftar() {
+    if (!taAktif || !rombelBaru) return;
+    try {
+      const res = await daftar.mutateAsync({
+        siswaId: siswa.id,
+        rombelId: rombelBaru.id,
+        tahunAjaranId: taAktif.id,
+      });
+      if (res.created + res.updated > 0) {
+        toast.success(`${siswa.nama} didaftarkan ke ${rombelBaru.kode} (${taAktif.kode}).`);
+        setRombelBaru(null);
+      } else {
+        toast.error(res.errors[0]?.message ?? 'Siswa tidak berhasil didaftarkan ke rombel.');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal mendaftarkan siswa ke rombel.');
+    }
+  }
+
+  return (
+    <Card className="mt-4">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ArrowLeftRight className="h-4 w-4 text-slate-500" aria-hidden="true" />
+          Kelas (Rombel)
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {query.isLoading ? (
+          <div className="space-y-2">
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-9 w-full" />
+          </div>
+        ) : query.isError ? (
+          <LoadError
+            message={query.error instanceof Error ? query.error.message : 'Gagal memuat data kelas.'}
+            onRetry={() => void query.refetch()}
+          />
+        ) : items.length === 0 ? (
+          <p className="text-sm text-slate-500">Siswa ini belum terdaftar di rombel mana pun.</p>
+        ) : (
+          <div className="overflow-x-auto rounded-md border border-slate-200">
+            <table className="w-full border-collapse text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-600">
+                <tr>
+                  <th scope="col" className="border-b border-slate-200 px-3 py-2 text-left font-medium">Tahun Ajaran</th>
+                  <th scope="col" className="border-b border-slate-200 px-3 py-2 text-left font-medium">Rombel</th>
+                  <th scope="col" className="border-b border-slate-200 px-3 py-2 text-left font-medium">Wali Kelas</th>
+                  <th scope="col" className="border-b border-slate-200 px-3 py-2 text-right font-medium">
+                    <span className="sr-only">Aksi</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((e) => (
+                  <tr key={e.id} className="border-b border-slate-100 last:border-b-0">
+                    <td className="px-3 py-2 text-slate-700">
+                      {e.tahunAjaran?.kode ?? '—'}
+                      {e.tahunAjaran?.isActive ? (
+                        <Badge variant="success" className="ml-2 text-[10px]">
+                          Aktif
+                        </Badge>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-2 font-mono font-semibold text-slate-900">
+                      {e.rombel?.kode ?? '—'}
+                    </td>
+                    <td className="px-3 py-2 text-slate-600">{e.rombel?.waliKelas || '—'}</td>
+                    <td className="px-3 py-2 text-right">
+                      {e.rombel ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            onPindah({
+                              siswa: { id: siswa.id, nis: siswa.nis, nama: siswa.nama },
+                              enrollment: {
+                                id: e.id,
+                                rombelId: e.rombelId,
+                                rombelKode: e.rombel?.kode ?? '—',
+                                tahunAjaranId: e.tahunAjaranId,
+                                tahunAjaranKode: e.tahunAjaran?.kode ?? null,
+                              },
+                            })
+                          }
+                          aria-label={`Pindah rombel ${siswa.nama} untuk tahun ajaran ${e.tahunAjaran?.kode ?? ''}`}
+                        >
+                          <ArrowLeftRight className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                          Pindah Rombel
+                        </Button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {belumDiTaAktif && taAktif ? (
+          <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3">
+            <p className="text-sm text-slate-800">
+              Belum punya kelas di tahun ajaran aktif{' '}
+              <span className="font-semibold">{taAktif.kode}</span>. Tanpa kelas, siswa tidak muncul
+              di laporan per rombel dan tagihan BPD.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <RombelCombobox
+                className="w-full sm:w-64"
+                value={rombelBaru?.id ?? ''}
+                onChange={(_id, item) => setRombelBaru(item ? { id: item.id, kode: item.kode } : null)}
+                tahunAjaranId={taAktif.id}
+                placeholder={`Pilih rombel ${taAktif.kode}…`}
+                disabled={daftar.isPending}
+              />
+              <Button
+                size="sm"
+                onClick={() => void handleDaftar()}
+                disabled={!rombelBaru || daftar.isPending}
+              >
+                {rombelBaru ? `Daftarkan ke ${rombelBaru.kode}` : 'Daftarkan'}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        <p className="text-xs text-slate-500">
+          Salah kelas? Pakai &quot;Pindah Rombel&quot; pada baris tahun ajarannya. Kenaikan kelas
+          massal dilakukan lewat menu Naik Kelas.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function SiswaDetailPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id;
   const { data, isLoading, isError, error, refetch } = useSiswaDetail(id);
+  const [pindahTarget, setPindahTarget] = useState<PindahRombelTarget | null>(null);
 
   if (!id) return null;
 
@@ -531,7 +784,13 @@ export default function SiswaDetailPage() {
     <div className="space-y-6">
       <PageHeader
         title={data?.nama ?? 'Detail Siswa'}
-        description={data ? `NIS ${data.nis} · Angkatan ${data.angkatan}` : 'Memuat data siswa...'}
+        description={
+          data
+            ? `NIS ${data.nis} · Angkatan ${data.angkatan}${
+                data.enrollmentAktif?.rombel?.kode ? ` · Kelas ${data.enrollmentAktif.rombel.kode}` : ''
+              }`
+            : 'Memuat data siswa...'
+        }
         actions={
           data ? (
             <Button asChild>
@@ -556,19 +815,19 @@ export default function SiswaDetailPage() {
         <Tabs defaultValue="profil">
           <TabsList>
             <TabsTrigger value="profil">
-              <User className="mr-1.5 h-3.5 w-3.5" />
+              <User className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
               Profil
             </TabsTrigger>
             <TabsTrigger value="pembayaran">
-              <CreditCard className="mr-1.5 h-3.5 w-3.5" />
+              <CreditCard className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
               Pembayaran
             </TabsTrigger>
             <TabsTrigger value="keringanan">
-              <Award className="mr-1.5 h-3.5 w-3.5" />
+              <Award className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
               Keringanan
             </TabsTrigger>
             <TabsTrigger value="matriks">
-              <LayoutGrid className="mr-1.5 h-3.5 w-3.5" />
+              <LayoutGrid className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
               Matriks
             </TabsTrigger>
           </TabsList>
@@ -592,13 +851,17 @@ export default function SiswaDetailPage() {
                     label="Jenis Kelamin"
                     value={data.jenisKelamin === 'L' ? 'Laki-laki' : data.jenisKelamin === 'P' ? 'Perempuan' : null}
                   />
-                  <Field label="Status" value={data.statusSiswa} />
-                  <Field label="Rombel Aktif" value={data.enrollmentAktif?.rombel?.kode ?? null} />
+                  <Field
+                    label="Status"
+                    value={STATUS_SISWA_LABEL[data.statusSiswa] ?? data.statusSiswa}
+                  />
                   <Field label="Kontak Orang Tua" value={data.kontakOrtu} />
                   <Field label="Alamat" value={data.alamat} />
                 </div>
               </CardContent>
             </Card>
+
+            <RiwayatKelasCard siswa={data} onPindah={setPindahTarget} />
           </TabsContent>
 
           {/* ── Pembayaran ── */}
@@ -617,6 +880,13 @@ export default function SiswaDetailPage() {
           </TabsContent>
         </Tabs>
       )}
+
+      <PindahRombelDialog
+        target={pindahTarget}
+        onOpenChange={(open) => {
+          if (!open) setPindahTarget(null);
+        }}
+      />
     </div>
   );
 }

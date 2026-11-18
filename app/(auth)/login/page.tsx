@@ -8,6 +8,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { GraduationCap, Loader2, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PasswordInput } from '@/components/forms/password-input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { loginSchema, type LoginInput } from '@/lib/validators';
@@ -43,13 +44,27 @@ function LoginForm() {
 
   const onSubmit = async (values: LoginInput) => {
     setServerError(null);
-    const result = await signIn('credentials', {
-      email: values.email,
-      password: values.password,
-      redirect: false,
-    });
+    let result: Awaited<ReturnType<typeof signIn>> | undefined;
+    try {
+      result = await signIn('credentials', {
+        email: values.email,
+        password: values.password,
+        redirect: false,
+      });
+    } catch {
+      setServerError(
+        'Tidak dapat terhubung ke server. Periksa koneksi internet lalu coba lagi.',
+      );
+      return;
+    }
     if (!result || result.error) {
-      setServerError('Email atau kata sandi salah');
+      // Sengaja tidak membedakan penyebabnya (keamanan): server juga tidak
+      // membocorkan apakah email terdaftar atau akun dinonaktifkan.
+      setServerError(
+        result?.status && result.status >= 500
+          ? 'Server sedang bermasalah. Coba lagi beberapa saat lagi.'
+          : 'Email atau kata sandi salah, atau akun Anda dinonaktifkan. Setelah beberapa kali gagal, tunggu beberapa menit sebelum mencoba lagi.',
+      );
       return;
     }
     router.push(callbackUrl);
@@ -85,25 +100,30 @@ function LoginForm() {
                 autoComplete="email"
                 placeholder="nama@sekolah.id"
                 aria-invalid={!!errors.email}
+                aria-describedby={errors.email ? 'email-error' : undefined}
                 {...register('email')}
               />
               {errors.email ? (
-                <p className="text-xs text-destructive">{errors.email.message}</p>
+                <p id="email-error" className="text-xs text-destructive">
+                  {errors.email.message}
+                </p>
               ) : null}
             </div>
 
             <div className="space-y-2">
               <Label htmlFor="password">Kata Sandi</Label>
-              <Input
+              <PasswordInput
                 id="password"
-                type="password"
                 autoComplete="current-password"
                 placeholder="Masukkan kata sandi"
                 aria-invalid={!!errors.password}
+                aria-describedby={errors.password ? 'password-error' : undefined}
                 {...register('password')}
               />
               {errors.password ? (
-                <p className="text-xs text-destructive">{errors.password.message}</p>
+                <p id="password-error" className="text-xs text-destructive">
+                  {errors.password.message}
+                </p>
               ) : null}
             </div>
 
@@ -111,12 +131,15 @@ function LoginForm() {
               {isSubmitting ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-                  Memproses
+                  Memproses…
                 </>
               ) : (
                 'Masuk'
               )}
             </Button>
+            <p className="text-center text-xs text-slate-500">
+              Lupa kata sandi? Hubungi Super Admin sekolah untuk mengatur ulang kata sandi Anda.
+            </p>
           </form>
         </CardContent>
       </Card>

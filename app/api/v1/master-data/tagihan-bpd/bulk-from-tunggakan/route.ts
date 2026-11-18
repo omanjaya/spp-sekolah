@@ -12,6 +12,7 @@ const schema = z.object({
   tahun: z.coerce.number().int().min(2000).max(2100),
   bulan: z.coerce.number().int().min(1).max(12),
   angkatan: z.coerce.number().int().min(2000).max(2100).optional(),
+  dryRun: z.boolean().optional(),
 })
 
 export const POST = apiHandler(async (req: NextRequest) => {

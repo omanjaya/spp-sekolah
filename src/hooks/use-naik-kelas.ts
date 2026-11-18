@@ -22,9 +22,9 @@ export interface AnalyzedRow {
   rowIndex: number;
   nis: string;
   namaExcel: string;
-  namaDb?: string;
-  siswaId?: string;
-  rombelKodeAsal?: string;
+  namaDb?: string | null;
+  siswaId?: string | null;
+  rombelKodeAsal?: string | null;
   rombelKodeTujuan: string;
   status: NaikKelasStatus;
   rombelBaru: boolean;
@@ -84,6 +84,13 @@ export function usePreviewNaikKelas() {
   });
 }
 
+/** Query yang basi setelah enrollment berubah (daftar siswa, rombel, transaksi per kelas). */
+function invalidateEnrollmentViews(qc: ReturnType<typeof useQueryClient>) {
+  for (const key of ['siswa', 'rombel', 'enrollment', 'pembayaran', 'reports']) {
+    void qc.invalidateQueries({ queryKey: [key] });
+  }
+}
+
 export function useConfirmNaikKelas() {
   const qc = useQueryClient();
   return useMutation({
@@ -92,9 +99,35 @@ export function useConfirmNaikKelas() {
         method: 'POST',
         body: input,
       }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['siswa'] });
-      void qc.invalidateQueries({ queryKey: ['rombel'] });
-    },
+    onSuccess: () => invalidateEnrollmentViews(qc),
+  });
+}
+
+export interface NaikKelasManualInput {
+  siswaId: string;
+  rombelKode: string;
+  tahunAjaranId: string;
+  /** Wajib `true` agar rombel yang belum ada boleh dibuat. */
+  buatRombelBaru?: boolean;
+}
+
+export interface NaikKelasManualResult {
+  enrollmentId: string;
+  nis: string;
+  nama: string;
+  rombelKode: string;
+  rombelDibuat: boolean;
+  tahunAjaran: string;
+}
+
+export function useManualNaikKelas() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: NaikKelasManualInput) =>
+      apiFetch<NaikKelasManualResult>('/api/v1/naik-kelas/manual', {
+        method: 'POST',
+        body: input,
+      }),
+    onSuccess: () => invalidateEnrollmentViews(qc),
   });
 }

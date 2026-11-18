@@ -13,7 +13,10 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { useQuery } from '@tanstack/react-query';
+
 import { useSiswaSearch, type SiswaSearchItem } from '@/hooks/use-siswa-search';
+import { apiFetch } from '@/lib/http';
 import { cn } from '@/lib/utils';
 
 export interface SiswaComboboxProps {
@@ -24,6 +27,10 @@ export interface SiswaComboboxProps {
   className?: string;
   /** When true, clear button is shown next to the trigger. */
   allowClear?: boolean;
+  /** Diteruskan ke tombol pemicu supaya `<label htmlFor>` bisa menunjuk ke sini. */
+  id?: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
 }
 
 /**
@@ -40,6 +47,9 @@ export function SiswaCombobox({
   disabled,
   className,
   allowClear = true,
+  id,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
 }: SiswaComboboxProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -51,11 +61,16 @@ export function SiswaCombobox({
     limit: 20,
   });
 
-  // Hydrate selected from `value` — if parent passes an id we don't know yet,
-  // attempt a lookup against the current result set. A full by-id fetch would
-  // require an endpoint we don't own; parents that render this with a known
-  // `value` outside of user interaction should also pass the siswa object in
-  // via `onChange` to keep `selected` accurate.
+  // `value` diisi dari luar (mis. dibuka dari halaman detail siswa) dan siswanya
+  // belum ada di hasil pencarian → ambil langsung berdasarkan id.
+  const needsLookup = !!value && selected?.id !== value;
+  const { data: byId } = useQuery({
+    queryKey: ['siswa', 'detail', value ?? ''],
+    queryFn: () => apiFetch<SiswaSearchItem>(`/api/v1/siswa/${value}`),
+    enabled: needsLookup,
+    staleTime: 60_000,
+  });
+
   useEffect(() => {
     if (!value) {
       setSelected(null);
@@ -64,7 +79,8 @@ export function SiswaCombobox({
     if (selected?.id === value) return;
     const fromList = data?.find((item) => item.id === value) ?? null;
     if (fromList) setSelected(fromList);
-  }, [value, data, selected?.id]);
+    else if (byId && byId.id === value) setSelected(byId);
+  }, [value, data, byId, selected?.id]);
 
   function handleSelect(item: SiswaSearchItem) {
     setSelected(item);
@@ -72,11 +88,12 @@ export function SiswaCombobox({
     setOpen(false);
   }
 
-  function handleClear(e: React.MouseEvent) {
-    e.stopPropagation();
+  function handleClear() {
     setSelected(null);
     onChange('', null);
   }
+
+  const showClear = allowClear && !!selected && !disabled;
 
   const display = selected ? `${selected.nis} — ${selected.nama}` : placeholder;
 
@@ -88,31 +105,22 @@ export function SiswaCombobox({
             type="button"
             variant="outline"
             role="combobox"
+            id={id}
             aria-expanded={open}
+            aria-describedby={ariaDescribedBy}
+            aria-invalid={ariaInvalid}
             disabled={disabled}
             className={cn(
               'w-full justify-between font-normal',
               !selected && 'text-muted-foreground',
+              showClear && 'pr-14',
             )}
           >
             <span className="flex min-w-0 items-center gap-2 truncate">
               <Search className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
               <span className="truncate">{display}</span>
             </span>
-            <span className="ml-2 flex items-center gap-1">
-              {allowClear && selected ? (
-                <span
-                  role="button"
-                  tabIndex={-1}
-                  onClick={handleClear}
-                  aria-label="Hapus pilihan"
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
-              ) : null}
-              <ChevronsUpDown className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-            </span>
+            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
@@ -163,6 +171,18 @@ export function SiswaCombobox({
           </Command>
         </PopoverContent>
       </Popover>
+      {/* Tombol hapus di luar tombol pemicu (tombol di dalam tombol tidak valid
+          dan tidak terjangkau keyboard). */}
+      {showClear ? (
+        <button
+          type="button"
+          onClick={handleClear}
+          aria-label={`Hapus pilihan ${selected?.nama ?? ''}`.trim()}
+          className="absolute right-8 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      ) : null}
     </div>
   );
 }

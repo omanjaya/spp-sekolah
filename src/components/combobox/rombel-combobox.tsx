@@ -34,7 +34,16 @@ export interface RombelComboboxProps {
   disabled?: boolean;
   className?: string;
   allowClear?: boolean;
+  /** Rombel yang disembunyikan dari daftar (mis. rombel siswa saat ini). */
+  excludeId?: string;
+  /** Diteruskan ke tombol pemicu supaya `<label htmlFor>` bisa menunjuk ke sini. */
+  id?: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
 }
+
+/** Batas `limit` di server (PAGINATION.MAX_LIMIT). */
+const PAGE_LIMIT = 100;
 
 /**
  * Rombel picker. Fetches `/api/v1/rombel` (optionally scoped to a tahun ajaran)
@@ -48,22 +57,33 @@ export function RombelCombobox({
   disabled,
   className,
   allowClear = true,
+  excludeId,
+  id,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
 }: RombelComboboxProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
 
   const { data, isFetching } = useQuery({
-    queryKey: ['rombel', 'list', tahunAjaranId ?? 'all'],
+    queryKey: ['rombel', 'combobox', tahunAjaranId ?? 'all'],
     queryFn: async () => {
-      const params: Record<string, string | number | undefined> = { limit: 200 };
-      if (tahunAjaranId) params.tahunAjaranId = tahunAjaranId;
-      return apiFetch<RombelItem[]>('/api/v1/rombel', { searchParams: params });
+      // Server menolak limit > 100, jadi ambil per halaman sampai habis.
+      const all: RombelItem[] = [];
+      for (let page = 1; page <= 20; page++) {
+        const params: Record<string, string | number | undefined> = { limit: PAGE_LIMIT, page };
+        if (tahunAjaranId) params.tahunAjaranId = tahunAjaranId;
+        const batch = await apiFetch<RombelItem[]>('/api/v1/rombel', { searchParams: params });
+        all.push(...batch);
+        if (batch.length < PAGE_LIMIT) break;
+      }
+      return all;
     },
     staleTime: 60_000,
   });
 
   const filtered = useMemo(() => {
-    const list = data ?? [];
+    const list = (data ?? []).filter((r) => r.id !== excludeId);
     const q = query.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
@@ -72,7 +92,7 @@ export function RombelCombobox({
         r.grade.toLowerCase().includes(q) ||
         (r.waliKelas ?? '').toLowerCase().includes(q),
     );
-  }, [data, query]);
+  }, [data, query, excludeId]);
 
   const selected = useMemo(() => {
     if (!value) return null;
@@ -84,10 +104,11 @@ export function RombelCombobox({
     setOpen(false);
   }
 
-  function handleClear(e: React.MouseEvent) {
-    e.stopPropagation();
+  function handleClear() {
     onChange('', null);
   }
+
+  const showClear = allowClear && !!selected && !disabled;
 
   const display = selected ? selected.kode : placeholder;
 
@@ -99,31 +120,22 @@ export function RombelCombobox({
             type="button"
             variant="outline"
             role="combobox"
+            id={id}
             aria-expanded={open}
+            aria-describedby={ariaDescribedBy}
+            aria-invalid={ariaInvalid}
             disabled={disabled}
             className={cn(
               'w-full justify-between font-normal',
               !selected && 'text-muted-foreground',
+              showClear && 'pr-14',
             )}
           >
             <span className="flex min-w-0 items-center gap-2 truncate">
               <School className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
               <span className="truncate">{display}</span>
             </span>
-            <span className="ml-2 flex items-center gap-1">
-              {allowClear && selected ? (
-                <span
-                  role="button"
-                  tabIndex={-1}
-                  onClick={handleClear}
-                  aria-label="Hapus pilihan"
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
-              ) : null}
-              <ChevronsUpDown className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-            </span>
+            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
@@ -173,6 +185,16 @@ export function RombelCombobox({
           </Command>
         </PopoverContent>
       </Popover>
+      {showClear ? (
+        <button
+          type="button"
+          onClick={handleClear}
+          aria-label={`Hapus pilihan ${selected?.kode ?? ''}`.trim()}
+          className="absolute right-8 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      ) : null}
     </div>
   );
 }

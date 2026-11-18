@@ -24,24 +24,18 @@ import {
   useTahunAjaranList,
   useUpdateTahunAjaran,
 } from '@/hooks/use-tahun-ajaran';
+import { ErrorState, errorMessage } from '@/components/feedback/error-state';
+import { Badge } from '@/components/ui/badge';
+import { formatRupiah, formatTanggalNaifPanjang } from '@/lib/format';
 import { HttpError } from '@/lib/http';
 import type { TahunAjaranDTO } from '@/types/domain';
 import type { TahunAjaranCreateInput } from '@/lib/validators/tahun-ajaran.schema';
 
-function formatRp(n: number): string {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(n);
-}
-
-function formatDate(iso: string): string {
-  return new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium' }).format(new Date(iso));
-}
+const AKIBAT_AKTIVASI =
+  'Ringkasan, laporan tunggakan, kolektibilitas, dan daftar rombel akan berpindah ke tahun ajaran ini. Tahun ajaran yang sekarang aktif menjadi tidak aktif. Data pembayaran tidak berubah.';
 
 export default function TahunAjaranPage() {
-  const { data, isLoading } = useTahunAjaranList();
+  const { data, isLoading, isError, error, refetch, isFetching } = useTahunAjaranList();
   const createTA = useCreateTahunAjaran();
   const updateTA = useUpdateTahunAjaran();
   const deleteTA = useDeleteTahunAjaran();
@@ -51,6 +45,9 @@ export default function TahunAjaranPage() {
   const [editTarget, setEditTarget] = useState<TahunAjaranDTO | null>(null);
   const [pendingDelete, setPendingDelete] = useState<TahunAjaranDTO | null>(null);
   const [pendingActivate, setPendingActivate] = useState<TahunAjaranDTO | null>(null);
+  /** Tahun ajaran baru yang dicentang "jadikan aktif" — menunggu konfirmasi. */
+  const [pendingCreateActive, setPendingCreateActive] = useState<TahunAjaranCreateInput | null>(null);
+  const activeKode = data?.find((t) => t.isActive)?.kode ?? null;
 
   const columns = useMemo<ColumnDef<TahunAjaranDTO>[]>(
     () => [
@@ -61,10 +58,10 @@ export default function TahunAjaranPage() {
           <div className="flex items-center gap-2">
             <span className="font-mono font-medium">{row.original.kode}</span>
             {row.original.isActive ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
+              <Badge variant="success" className="gap-1">
                 <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                 Aktif
-              </span>
+              </Badge>
             ) : null}
           </div>
         ),
@@ -74,20 +71,23 @@ export default function TahunAjaranPage() {
         header: 'Periode',
         cell: ({ row }) => (
           <span className="text-xs text-slate-600">
-            {formatDate(row.original.tanggalMulai)} – {formatDate(row.original.tanggalAkhir)}
+            {formatTanggalNaifPanjang(row.original.tanggalMulai)} –{' '}
+            {formatTanggalNaifPanjang(row.original.tanggalAkhir)}
           </span>
         ),
       },
       {
-        id: 'nominal',
-        header: 'Nominal Sumbangan Komite',
+        accessorKey: 'nominalSppDefault',
+        header: () => <span className="block text-right">Nominal per Bulan</span>,
         cell: ({ row }) => (
-          <span className="font-mono">{formatRp(row.original.nominalSppDefault)}</span>
+          <span className="block text-right font-mono tabular-nums">
+            {formatRupiah(row.original.nominalSppDefault)}
+          </span>
         ),
       },
       {
         id: 'actions',
-        header: '',
+        header: () => <span className="sr-only">Aksi</span>,
         cell: ({ row }) => (
           <div className="flex items-center justify-end gap-1">
             {!row.original.isActive ? (
@@ -106,19 +106,32 @@ export default function TahunAjaranPage() {
                 setEditTarget(row.original);
                 setDialogOpen(true);
               }}
-              aria-label="Edit"
+              aria-label={`Ubah tahun ajaran ${row.original.kode}`}
+              title="Ubah"
             >
               <Pencil className="h-4 w-4" aria-hidden="true" />
             </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setPendingDelete(row.original)}
-              aria-label="Hapus"
-              disabled={row.original.isActive}
+            <span
+              title={
+                row.original.isActive
+                  ? 'Tahun ajaran aktif tidak bisa dihapus. Aktifkan tahun ajaran lain dulu.'
+                  : 'Hapus'
+              }
             >
-              <Trash2 className="h-4 w-4 text-destructive" aria-hidden="true" />
-            </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setPendingDelete(row.original)}
+                aria-label={
+                  row.original.isActive
+                    ? `Hapus tahun ajaran ${row.original.kode} (tidak bisa: sedang aktif)`
+                    : `Hapus tahun ajaran ${row.original.kode}`
+                }
+                disabled={row.original.isActive}
+              >
+                <Trash2 className="h-4 w-4 text-destructive" aria-hidden="true" />
+              </Button>
+            </span>
           </div>
         ),
       },
@@ -126,21 +139,38 @@ export default function TahunAjaranPage() {
     [],
   );
 
-  async function handleSubmit(values: TahunAjaranCreateInput) {
+  async function save(values: TahunAjaranCreateInput) {
     try {
       if (editTarget) {
-        await updateTA.mutateAsync({ id: editTarget.id, input: values });
+        // Status aktif tidak diubah lewat form edit — pakai tombol "Aktifkan".
+        const { isActive: _ignored, ...input } = values;
+        void _ignored;
+        await updateTA.mutateAsync({ id: editTarget.id, input });
         toast.success('Tahun ajaran diperbarui.');
       } else {
         await createTA.mutateAsync(values);
-        toast.success('Tahun ajaran dibuat.');
+        toast.success(
+          values.isActive
+            ? `Tahun ajaran ${values.kode} dibuat dan diaktifkan.`
+            : 'Tahun ajaran dibuat.',
+        );
       }
       setDialogOpen(false);
       setEditTarget(null);
+      setPendingCreateActive(null);
     } catch (err) {
       const msg = err instanceof HttpError ? err.message : 'Gagal menyimpan tahun ajaran.';
       toast.error(msg);
     }
+  }
+
+  async function handleSubmit(values: TahunAjaranCreateInput) {
+    if (!editTarget && values.isActive) {
+      // Mengaktifkan tahun ajaran selalu lewat konfirmasi yang sama.
+      setPendingCreateActive(values);
+      return;
+    }
+    await save(values);
   }
 
   async function handleDelete() {
@@ -171,7 +201,7 @@ export default function TahunAjaranPage() {
     <div className="space-y-6">
       <PageHeader
         title="Tahun Ajaran"
-        description="Kelola periode akademik dan nominal Sumbangan Komite default."
+        description="Kelola periode akademik dan nominal Sumbangan Komite per bulan."
         actions={
           <Button
             onClick={() => {
@@ -185,7 +215,16 @@ export default function TahunAjaranPage() {
         }
       />
 
-      <DataTable columns={columns} data={data ?? []} isLoading={isLoading} />
+      {isError ? (
+        <ErrorState
+          title="Daftar tahun ajaran gagal dimuat"
+          message={errorMessage(error)}
+          onRetry={() => void refetch()}
+          isRetrying={isFetching}
+        />
+      ) : (
+        <DataTable columns={columns} data={data ?? []} isLoading={isLoading} />
+      )}
 
       <Dialog
         open={dialogOpen}
@@ -197,11 +236,11 @@ export default function TahunAjaranPage() {
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {editTarget ? 'Edit Tahun Ajaran' : 'Tambah Tahun Ajaran'}
+              {editTarget ? 'Ubah Tahun Ajaran' : 'Tambah Tahun Ajaran'}
             </DialogTitle>
             <DialogDescription>
               {editTarget
-                ? `Perbarui tahun ajaran ${editTarget.kode}.`
+                ? `Perbarui tahun ajaran ${editTarget.kode}. Status aktif diubah lewat tombol "Aktifkan" di daftar.`
                 : 'Buat periode akademik baru.'}
             </DialogDescription>
           </DialogHeader>
@@ -224,6 +263,7 @@ export default function TahunAjaranPage() {
               setDialogOpen(false);
               setEditTarget(null);
             }}
+            showActiveToggle={!editTarget}
             submitLabel={editTarget ? 'Simpan perubahan' : 'Simpan'}
             isSubmitting={createTA.isPending || updateTA.isPending}
           />
@@ -234,7 +274,11 @@ export default function TahunAjaranPage() {
         open={!!pendingDelete}
         onOpenChange={(open) => !open && setPendingDelete(null)}
         title="Hapus tahun ajaran?"
-        description={pendingDelete ? `Tahun ajaran ${pendingDelete.kode} akan dihapus.` : null}
+        description={
+          pendingDelete
+            ? `Tahun ajaran ${pendingDelete.kode} akan dihapus permanen. Hanya bisa dihapus bila belum punya rombel atau siswa terdaftar; data pembayaran tidak ikut terhapus.`
+            : null
+        }
         variant="destructive"
         confirmLabel="Hapus"
         isLoading={deleteTA.isPending}
@@ -244,15 +288,33 @@ export default function TahunAjaranPage() {
       <ConfirmDialog
         open={!!pendingActivate}
         onOpenChange={(open) => !open && setPendingActivate(null)}
-        title="Aktifkan tahun ajaran?"
+        title={pendingActivate ? `Aktifkan tahun ajaran ${pendingActivate.kode}?` : 'Aktifkan tahun ajaran?'}
         description={
           pendingActivate
-            ? `Tahun ajaran ${pendingActivate.kode} akan menjadi aktif dan menonaktifkan yang lain.`
+            ? `${AKIBAT_AKTIVASI}${activeKode ? ` (Sekarang aktif: ${activeKode}.)` : ''}`
             : null
         }
         confirmLabel="Aktifkan"
         isLoading={activateTA.isPending}
         onConfirm={handleActivate}
+      />
+
+      <ConfirmDialog
+        open={!!pendingCreateActive}
+        onOpenChange={(open) => !open && setPendingCreateActive(null)}
+        title={
+          pendingCreateActive
+            ? `Buat dan aktifkan tahun ajaran ${pendingCreateActive.kode}?`
+            : 'Aktifkan tahun ajaran?'
+        }
+        description={
+          pendingCreateActive
+            ? `${AKIBAT_AKTIVASI}${activeKode ? ` (Sekarang aktif: ${activeKode}.)` : ''}`
+            : null
+        }
+        confirmLabel="Buat dan aktifkan"
+        isLoading={createTA.isPending}
+        onConfirm={() => (pendingCreateActive ? save(pendingCreateActive) : undefined)}
       />
     </div>
   );

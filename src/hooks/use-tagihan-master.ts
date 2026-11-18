@@ -4,6 +4,7 @@ import { useQuery, useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { apiFetch, apiFetchRaw, HttpError } from '@/lib/http'
+import { filenameFromResponse, triggerBlobDownload } from '@/hooks/use-export'
 
 export interface TagihanRow {
   _key: string
@@ -47,17 +48,6 @@ export function useTagihanMaster(filter: {
   })
 }
 
-function triggerBlobDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
 export function useExportTagihanMaster() {
   return useMutation({
     mutationFn: async (rows: TagihanRow[]) => {
@@ -67,7 +57,7 @@ export function useExportTagihanMaster() {
         body: { rows: exportRows },
       })
       if (!res.ok) {
-        let msg = `Export gagal (${res.status})`
+        let msg = `Unduh gagal (${res.status})`
         try {
           const json = (await res.json()) as { error?: { message?: string } }
           if (json?.error?.message) msg = json.error.message
@@ -75,14 +65,12 @@ export function useExportTagihanMaster() {
         throw new HttpError('EXPORT_FAILED', msg, res.status)
       }
       const blob = await res.blob()
-      const cd = res.headers.get('content-disposition') ?? ''
-      const match = cd.match(/filename="(.+)"/)
-      const name = match?.[1] ?? 'tagihan_belum_bayar.xlsx'
+      const name = filenameFromResponse(res, 'tagihan_belum_bayar.xlsx')
       triggerBlobDownload(blob, name)
     },
     onSuccess: () => toast.success('Excel berhasil diunduh.'),
     onError: (err) => {
-      toast.error(err instanceof HttpError ? err.message : 'Gagal export tagihan.')
+      toast.error(err instanceof HttpError ? err.message : 'Gagal mengunduh tagihan.')
     },
   })
 }

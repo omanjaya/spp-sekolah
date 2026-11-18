@@ -2,32 +2,82 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { FileBarChart, History, Inbox, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { useSession } from 'next-auth/react';
+import { FileBarChart, GraduationCap, Inbox, ShieldCheck, TriangleAlert } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { PageHeader } from '@/components/layouts/page-header';
+import { ROLES, type Role } from '@/core/constants';
 import { cn } from '@/lib/utils';
 
 interface TabItem {
   label: string;
   href: string;
   icon: LucideIcon;
+  title: string;
+  description: string;
+  /** Kalau diisi, tab hanya tampil untuk role ini (selaras dengan sidebar). */
+  allow?: ReadonlyArray<Role>;
 }
 
 const TABS: TabItem[] = [
-  { label: 'Tunggakan', href: '/laporan/tunggakan', icon: TriangleAlert },
-  { label: 'Pemasukan', href: '/laporan/pemasukan', icon: FileBarChart },
-  { label: 'Riwayat Import', href: '/laporan/import-batches', icon: Inbox },
-  { label: 'Audit Log', href: '/laporan/audit', icon: ShieldCheck },
+  {
+    label: 'Tunggakan',
+    href: '/laporan/tunggakan',
+    icon: TriangleAlert,
+    title: 'Laporan Tunggakan',
+    description: 'Siswa aktif yang belum membayar Sumbangan Komite pada tahun ajaran aktif.',
+  },
+  {
+    label: 'Pemasukan',
+    href: '/laporan/pemasukan',
+    icon: FileBarChart,
+    title: 'Laporan Pemasukan',
+    description: 'Total pembayaran per periode tagihan dan rinciannya per cabang bank.',
+  },
+  {
+    label: 'Per Rombel',
+    href: '/laporan/per-rombel',
+    icon: GraduationCap,
+    title: 'Laporan Per Rombel',
+    description: 'Ringkasan pembayaran Sumbangan Komite per siswa dalam satu rombel.',
+  },
+  {
+    label: 'Riwayat Import',
+    href: '/laporan/import-batches',
+    icon: Inbox,
+    title: 'Riwayat Import',
+    description: 'Daftar file pembayaran yang pernah diimport beserta hasilnya.',
+  },
+  {
+    label: 'Audit Log',
+    href: '/laporan/audit',
+    icon: ShieldCheck,
+    title: 'Audit Log',
+    description: 'Riwayat aktivitas pengguna di sistem pembayaran Sumbangan Komite.',
+    allow: [ROLES.SUPER_ADMIN],
+  },
 ];
 
 export default function LaporanLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const { data: session } = useSession();
+  const role = session?.user?.role as Role | undefined;
+
+  const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+  const current = TABS.find((t) => isActive(t.href));
+  // Tab yang sedang dibuka selalu tampil walau role tidak tercantum (halaman
+  // sendiri yang membatasi isinya), supaya pengguna tidak "tersesat".
+  const visibleTabs = TABS.filter(
+    (t) => !t.allow || (role && t.allow.includes(role)) || isActive(t.href),
+  );
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Laporan"
-        description="Ringkasan tunggakan, pemasukan, riwayat import, dan audit trail."
+        title={current?.title ?? 'Laporan'}
+        description={
+          current?.description ?? 'Tunggakan, pemasukan, per rombel, riwayat import, dan audit log.'
+        }
       />
 
       <div className="overflow-x-auto">
@@ -35,8 +85,8 @@ export default function LaporanLayout({ children }: { children: React.ReactNode 
           aria-label="Navigasi laporan"
           className="inline-flex min-w-full items-center gap-1 rounded-lg border border-slate-200 bg-white p-1"
         >
-          {TABS.map((tab) => {
-            const active = pathname === tab.href || pathname.startsWith(`${tab.href}/`);
+          {visibleTabs.map((tab) => {
+            const active = isActive(tab.href);
             const Icon = tab.icon;
             return (
               <Link
@@ -44,7 +94,7 @@ export default function LaporanLayout({ children }: { children: React.ReactNode 
                 href={tab.href}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
-                  'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
+                  'inline-flex items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
                   active
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
@@ -55,10 +105,6 @@ export default function LaporanLayout({ children }: { children: React.ReactNode 
               </Link>
             );
           })}
-          <span className="ml-auto pr-2 text-xs text-slate-400">
-            <History className="mr-1 inline h-3 w-3" aria-hidden="true" />
-            Diperbarui real-time
-          </span>
         </nav>
       </div>
 

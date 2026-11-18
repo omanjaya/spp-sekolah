@@ -1,10 +1,15 @@
 'use client';
 
 import { Loader2 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { SiswaCombobox } from '@/components/combobox/siswa-combobox';
 import { FormFieldWrapper } from '@/components/forms/form-field-wrapper';
+import {
+  AlasanPresetButtons,
+  JENIS_OPTIONS,
+  KeringananCheckWarnings,
+} from '@/components/forms/keringanan-shared';
 import {
   MonthRangePicker,
   countMonthsInRange,
@@ -21,22 +26,13 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { useKeringananCheck } from '@/hooks/use-keringanan';
+import { useSiswaDetail } from '@/hooks/use-siswa';
+import { periodeSekarangWita } from '@/lib/format';
 import {
-  JENIS_KERINGANAN,
   type JenisKeringanan,
   type KeringananBulkAssignInput,
 } from '@/lib/validators/keringanan.schema';
-
-const JENIS_LABEL: Record<JenisKeringanan, string> = {
-  JUARA: 'Juara Lomba',
-  OSN: 'OSN',
-  JUARA_UMUM: 'Juara Umum',
-  BEASISWA: 'Beasiswa',
-  KELUARGA_TIDAK_MAMPU: 'Keluarga Tidak Mampu',
-  PINDAHAN: 'Pindahan',
-  IJAZAH: 'Ijazah',
-  LAINNYA: 'Lainnya',
-};
 
 export interface KeringananFormSingleValue {
   siswaId: string;
@@ -56,10 +52,14 @@ export interface KeringananFormProps {
   initialSiswaId?: string;
 }
 
+/** Batas server: maksimal 60 bulan per simpan. */
+const MAX_BULAN = 60;
+
 /**
- * Single-siswa keringanan form. We accept a rentang bulan and expand it into
- * a bulkAssign payload (siswaIds=[one], periods=[...]) so the same endpoint
- * handles both flows and dedup is guaranteed.
+ * Form keringanan satu siswa untuk satu rentang bulan (boleh lintas tahun,
+ * mis. 36 bulan sampai tamat). Rentang diubah menjadi payload bulk
+ * (siswaIds=[satu], periods=[...]) sehingga endpoint yang sama menangani
+ * keduanya dan bulan yang sudah terisi tidak pernah ditimpa.
  */
 export function KeringananForm({
   onSubmit,
@@ -69,18 +69,56 @@ export function KeringananForm({
 }: KeringananFormProps) {
   const [siswaId, setSiswaId] = useState<string>(initialSiswaId ?? '');
   const [range, setRange] = useState<MonthRangeValue | null>(null);
-  const [jenis, setJenis] = useState<JenisKeringanan>('JUARA');
-  const [persentase, setPersentase] = useState<number>(100);
+  // Sengaja kosong: jenis harus dipilih, tidak diam-diam "Juara Lomba".
+  const [jenis, setJenis] = useState<JenisKeringanan | ''>('');
+  const [persentase, setPersentase] = useState<string>('100');
   const [alasan, setAlasan] = useState<string>('');
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  // Angkatan siswa dipakai untuk pintasan "sampai tamat".
+  const siswaQuery = useSiswaDetail(siswaId || null);
+  const angkatan = siswaQuery.data?.angkatan;
+
   const monthCount = countMonthsInRange(range);
+  const periods = useMemo(() => enumerateMonthRange(range), [range]);
+  const persenNum = Number(persentase);
+
+  const shortcuts = useMemo(() => {
+    const { year, month } = periodeSekarangWita();
+    // Tahun ajaran berjalan: Juli–Juni.
+    const taMulai = month >= 7 ? year : year - 1;
+    const list: Array<{ label: string; value: MonthRangeValue; title?: string }> = [
+      {
+        label: `Tahun ajaran ini (Jul ${taMulai} – Jun ${taMulai + 1})`,
+        value: { start: `${taMulai}-07`, end: `${taMulai + 1}-06` },
+      },
+    ];
+    if (angkatan) {
+      list.push({
+        label: `Sampai tamat (Jul ${angkatan} – Jun ${angkatan + 3}, 36 bulan)`,
+        value: { start: `${angkatan}-07`, end: `${angkatan + 3}-06` },
+        title: `Tiga tahun sejak Juli tahun masuk (angkatan ${angkatan})`,
+      });
+    }
+    return list;
+  }, [angkatan]);
+
+  const checkInput =
+    siswaId && periods.length > 0 && periods.length <= MAX_BULAN
+      ? { siswaIds: [siswaId], periods }
+      : null;
+  const check = useKeringananCheck(checkInput);
+  const akanDibuat = monthCount - (check.data?.existing.length ?? 0);
 
   function validate(): boolean {
     const next: Record<string, string> = {};
     if (!siswaId) next.siswaId = 'Pilih siswa terlebih dahulu.';
-    if (!range || monthCount <= 0) next.range = 'Pilih rentang bulan yang valid.';
-    if (persentase < 0 || persentase > 100) next.persentase = 'Persentase harus 0–100.';
+    if (!range || monthCount <= 0) next.range = 'Lengkapi periode mulai dan periode akhir.';
+    else if (monthCount > MAX_BULAN)
+      next.range = `Maksimal ${MAX_BULAN} bulan sekali simpan (terpilih ${monthCount}).`;
+    if (!jenis) next.jenis = 'Pilih jenis keringanan.';
+    if (persentase.trim() === '' || !Number.isInteger(persenNum) || persenNum < 1 || persenNum > 100)
+      next.persentase = 'Isi angka bulat 1–100.';
     setErrors(next);
     return Object.keys(next).length === 0;
   }
@@ -88,44 +126,67 @@ export function KeringananForm({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!validate()) return;
-    if (!range) return;
+    if (!range || !jenis) return;
 
-    const periods = enumerateMonthRange(range);
     const payload: KeringananBulkAssignInput = {
       siswaIds: [siswaId],
       periods,
       jenis,
-      persentase,
+      persentase: persenNum,
       alasan: alasan.trim() || undefined,
     };
     await onSubmit(payload, { label: `${monthCount} bulan` });
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
+    <form onSubmit={handleSubmit} className="space-y-4" noValidate>
       <FormFieldWrapper label="Siswa" required error={errors.siswaId}>
-        <SiswaCombobox value={siswaId} onChange={(id) => setSiswaId(id)} />
+        <SiswaCombobox value={siswaId} onChange={(id) => setSiswaId(id)} disabled={isSubmitting} />
       </FormFieldWrapper>
 
       <FormFieldWrapper
         label="Rentang periode"
         required
-        hint="Pilih bulan mulai dan akhir (inklusif)."
+        hint="Bulan mulai sampai bulan akhir, keduanya ikut dihitung. Boleh lintas tahun."
         error={errors.range}
       >
-        <MonthRangePicker value={range} onChange={setRange} />
+        <MonthRangePicker
+          value={range}
+          onChange={setRange}
+          shortcuts={shortcuts}
+          minYear={angkatan ? Math.min(angkatan, new Date().getFullYear() - 3) : undefined}
+          disabled={isSubmitting}
+        />
       </FormFieldWrapper>
 
+      <AlasanPresetButtons
+        disabled={isSubmitting}
+        onPick={(p) => {
+          setJenis(p.jenis);
+          setPersentase(String(p.persentase));
+          setAlasan(p.alasan);
+        }}
+      />
+
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormFieldWrapper label="Jenis keringanan" required>
-          <Select value={jenis} onValueChange={(v) => setJenis(v as JenisKeringanan)}>
-            <SelectTrigger>
-              <SelectValue />
+        <FormFieldWrapper
+          label="Jenis keringanan"
+          htmlFor="keringanan-jenis"
+          required
+          error={errors.jenis}
+        >
+          <Select
+            value={jenis}
+            onValueChange={(v) => setJenis(v as JenisKeringanan)}
+            disabled={isSubmitting}
+          >
+            <SelectTrigger id="keringanan-jenis" aria-invalid={errors.jenis ? true : undefined}>
+              <SelectValue placeholder="Pilih jenis…" />
             </SelectTrigger>
             <SelectContent>
-              {JENIS_KERINGANAN.map((j) => (
-                <SelectItem key={j} value={j}>
-                  {JENIS_LABEL[j]}
+              {JENIS_OPTIONS.map((j) => (
+                <SelectItem key={j.value} value={j.value}>
+                  {j.label}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -133,35 +194,58 @@ export function KeringananForm({
         </FormFieldWrapper>
 
         <FormFieldWrapper
-          label="Persentase (%)"
+          label="Potongan (%)"
           required
-          hint="100% berarti bebas biaya penuh."
+          hint="100 = bebas penuh. 50 = bayar setengah."
           error={errors.persentase}
         >
           <Input
             type="number"
-            min={0}
+            inputMode="numeric"
+            min={1}
             max={100}
             step={1}
             value={persentase}
-            onChange={(e) => setPersentase(Number(e.target.value))}
+            onChange={(e) => setPersentase(e.target.value)}
+            disabled={isSubmitting}
           />
         </FormFieldWrapper>
       </div>
 
-      <FormFieldWrapper label="Alasan / catatan" hint="Opsional. Mis: Juara 1 Olimpiade Matematika.">
+      <FormFieldWrapper
+        label="Alasan / catatan"
+        hint="Disarankan diisi, mis. “Juara 1 Olimpiade Matematika”. Sama untuk semua bulan."
+      >
         <Textarea
           value={alasan}
           onChange={(e) => setAlasan(e.target.value)}
-          rows={3}
+          rows={2}
           maxLength={500}
+          disabled={isSubmitting}
         />
       </FormFieldWrapper>
 
-      {range && monthCount > 0 ? (
-        <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-          Akan membuat <span className="font-semibold text-slate-900">{monthCount}</span> entri
-          keringanan untuk siswa terpilih.
+      <KeringananCheckWarnings
+        check={check.data}
+        isChecking={check.isFetching && !check.data}
+        isError={check.isError}
+      />
+
+      {range && monthCount > 0 && monthCount <= MAX_BULAN ? (
+        <div
+          className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"
+          role="status"
+        >
+          Akan membuat{' '}
+          <span className="font-semibold text-slate-900">{Math.max(akanDibuat, 0)}</span> entri
+          keringanan
+          {siswaQuery.data ? (
+            <>
+              {' '}
+              untuk <span className="font-semibold text-slate-900">{siswaQuery.data.nama}</span>
+            </>
+          ) : null}
+          {akanDibuat !== monthCount ? ` (dari ${monthCount} bulan yang dipilih)` : ''}.
         </div>
       ) : null}
 

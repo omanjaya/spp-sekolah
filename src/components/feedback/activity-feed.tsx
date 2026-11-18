@@ -2,6 +2,7 @@
 
 import type { LucideIcon } from 'lucide-react';
 import { Activity } from 'lucide-react';
+import { formatWaktuWita } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 export interface ActivityItem {
@@ -12,6 +13,8 @@ export interface ActivityItem {
   timestamp: string; // ISO
   tone?: 'default' | 'success' | 'warning' | 'danger';
   meta?: string;
+  /** Teks status (mis. "Sebagian gagal") — supaya kondisi tidak hanya lewat warna. */
+  statusLabel?: string;
 }
 
 interface ActivityFeedProps {
@@ -22,23 +25,10 @@ interface ActivityFeedProps {
 
 const toneStyles: Record<NonNullable<ActivityItem['tone']>, string> = {
   default: 'text-slate-600 bg-slate-100',
-  success: 'text-emerald-700 bg-emerald-50',
-  warning: 'text-amber-700 bg-amber-50',
-  danger: 'text-red-700 bg-red-50',
+  success: 'text-success bg-success/10',
+  warning: 'text-amber-700 bg-warning/15',
+  danger: 'text-destructive bg-destructive/10',
 };
-
-const dateFormatter = new Intl.DateTimeFormat('id-ID', {
-  day: '2-digit',
-  month: 'short',
-  hour: '2-digit',
-  minute: '2-digit',
-});
-
-function formatTimestamp(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return dateFormatter.format(d);
-}
 
 export function ActivityFeed({ items, emptyLabel = 'Belum ada aktivitas.', className }: ActivityFeedProps) {
   if (items.length === 0) {
@@ -65,12 +55,17 @@ export function ActivityFeed({ items, emptyLabel = 'Belum ada aktivitas.', class
               <Icon className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1 space-y-0.5">
-              <p className="truncate text-sm font-medium text-slate-900">{item.title}</p>
+              <p className="truncate text-sm font-medium text-slate-900" title={item.title}>
+                {item.title}
+              </p>
+              {item.statusLabel ? (
+                <p className="text-[11px] font-medium text-slate-600">{item.statusLabel}</p>
+              ) : null}
               {item.description ? (
                 <p className="truncate text-xs text-slate-500">{item.description}</p>
               ) : null}
-              <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                <span>{formatTimestamp(item.timestamp)}</span>
+              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                <span>{formatWaktuWita(item.timestamp)}</span>
                 {item.meta ? <span>· {item.meta}</span> : null}
               </div>
             </div>

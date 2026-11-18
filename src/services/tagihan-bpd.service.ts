@@ -31,6 +31,66 @@ export interface ImportTagihanResult {
   totalRows: number
   upserted: number
   skipped: number
+  /** Jumlah baris bersumber BPD lama yang dihapus sebelum file baru dimuat. */
+  replaced: number
+}
+
+export interface ImportTagihanPreview {
+  fileName: string
+  /** Baris valid di file yang akan dimuat. */
+  rowsInFile: number
+  /** Baris bersumber BPD yang sekarang ada di master — SEMUANYA dihapus saat import. */
+  existingBpdRows: number
+  /** Dari baris BPD lama itu, berapa yang TIDAK ada lagi di file baru (benar-benar hilang). */
+  bpdRowsNotInFile: number
+  /** Baris Manual/Otomatis yang dipertahankan apa adanya. */
+  otherRowsKept: number
+  /** Baris Manual/Otomatis yang periodenya sama dengan file → ditimpa jadi sumber BPD. */
+  otherRowsOverwritten: number
+  /** File dengan isi identik sudah pernah diimport (tanggal ISO) atau null. */
+  sameFileImportedAt: string | null
+}
+
+/** Hitung dampak import TANPA mengubah data apa pun (dipakai untuk konfirmasi). */
+export async function previewImportTagihanBpd(
+  parsed: TagihanBpdParseResult,
+  fileName: string,
+): Promise<ImportTagihanPreview> {
+  const [existing, sameFile] = await Promise.all([
+    prisma.tagihanBpdMaster.findMany({
+      select: { nis: true, tahun: true, bulan: true, sumber: true },
+    }),
+    prisma.tagihanBpdImportBatch.findFirst({
+      where: { fileHash: parsed.fileHash },
+      orderBy: { importedAt: 'desc' },
+      select: { importedAt: true },
+    }),
+  ])
+  const fileKeys = new Set(parsed.rows.map((r) => `${r.nis}|${r.tahun}|${r.bulan}`))
+  let existingBpdRows = 0
+  let bpdRowsNotInFile = 0
+  let otherRowsKept = 0
+  let otherRowsOverwritten = 0
+  for (const e of existing) {
+    const inFile = fileKeys.has(`${e.nis}|${e.tahun}|${e.bulan}`)
+    if (e.sumber === 'BPD') {
+      existingBpdRows++
+      if (!inFile) bpdRowsNotInFile++
+    } else if (inFile) {
+      otherRowsOverwritten++
+    } else {
+      otherRowsKept++
+    }
+  }
+  return {
+    fileName,
+    rowsInFile: fileKeys.size,
+    existingBpdRows,
+    bpdRowsNotInFile,
+    otherRowsKept,
+    otherRowsOverwritten,
+    sameFileImportedAt: sameFile?.importedAt.toISOString() ?? null,
+  }
 }
 
 export async function importTagihanBpd(
@@ -48,7 +108,7 @@ export async function importTagihanBpd(
   // ke 'BPD' (BPD sekarang punya = tidak perlu antrian manual lagi).
   const result = await prisma.$transaction(async (tx) => {
     // Hapus HANYA row sumber = BPD (bekas import BPD sebelumnya)
-    await tx.tagihanBpdMaster.deleteMany({ where: { sumber: 'BPD' } })
+    const deleted = await tx.tagihanBpdMaster.deleteMany({ where: { sumber: 'BPD' } })
 
     // Buat batch baru
     const batch = await tx.tagihanBpdImportBatch.create({
@@ -104,7 +164,13 @@ export async function importTagihanBpd(
       }
     }
 
-    return { importBatchId: batch.id, totalRows: parsed.totalRows, upserted, skipped }
+    return {
+      importBatchId: batch.id,
+      totalRows: parsed.totalRows,
+      upserted,
+      skipped,
+      replaced: deleted.count,
+    }
   }, { timeout: 120_000 })
 
   return result
@@ -360,6 +426,8 @@ export interface BulkGenerateInput {
   bulan: number
   /** Filter angkatan (opsional). Tanpa filter = semua siswa AKTIF. */
   angkatan?: number
+  /** true = hanya hitung, tidak menulis apa pun (untuk pratinjau sebelum konfirmasi). */
+  dryRun?: boolean
 }
 
 export interface BulkGenerateResult {
@@ -369,7 +437,9 @@ export interface BulkGenerateResult {
   paidViaManual: number
   hasKeringanan100: number
   hasPelunasan: number
+  /** Jumlah tagihan yang dibuat (atau AKAN dibuat bila `dryRun`). */
   created: number
+  dryRun?: boolean
 }
 
 /** Generate tagihan master untuk SEMUA siswa AKTIF yang punya tunggakan pada
@@ -500,6 +570,19 @@ export async function bulkGenerateFromTunggakan(
       hasKeringanan100: keringanan100SiswaIds.size,
       hasPelunasan: pelunasanSiswaIds.size,
       created: 0,
+    }
+  }
+
+  if (input.dryRun) {
+    return {
+      totalEligible: siswas.length,
+      alreadyInMaster: existingMaster.length,
+      paidViaRekon: paidRekonSiswaIds.size,
+      paidViaManual: paidManualSiswaIds.size,
+      hasKeringanan100: keringanan100SiswaIds.size,
+      hasPelunasan: pelunasanSiswaIds.size,
+      created: eligible.length,
+      dryRun: true,
     }
   }
 

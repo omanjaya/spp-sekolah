@@ -41,7 +41,8 @@ export interface CancelRequestListResult {
 }
 
 export interface CancelRequestFilter {
-  status?: CancelRequestStatus
+  /** `PROCESSED` = sudah diputuskan (APPROVED atau REJECTED), urut keputusan terbaru. */
+  status?: CancelRequestStatus | 'PROCESSED'
   page?: number
   limit?: number
 }
@@ -116,13 +117,18 @@ export const cancelRequestService = {
     const limit = filter.limit ?? PAGINATION.DEFAULT_LIMIT
     const skip = (page - 1) * limit
 
-    const where = filter.status ? { status: filter.status } : {}
+    const processed = filter.status === 'PROCESSED'
+    const where = processed
+      ? { status: { in: ['APPROVED', 'REJECTED'] as CancelRequestStatus[] } }
+      : filter.status
+        ? { status: filter.status as CancelRequestStatus }
+        : {}
 
     const [items, total] = await Promise.all([
       prisma.pembayaranCancelRequest.findMany({
         where,
         include: cancelRequestInclude,
-        orderBy: { createdAt: 'desc' },
+        orderBy: processed ? { updatedAt: 'desc' } : { createdAt: 'desc' },
         skip,
         take: limit,
       }),

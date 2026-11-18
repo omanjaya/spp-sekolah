@@ -1,6 +1,7 @@
 'use client'
 
 import { memo, useMemo } from 'react'
+import { labelJenisKeringanan } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type {
   MatrixCell,
@@ -40,12 +41,12 @@ export function PaymentMatrix({
         <caption className="sr-only">
           Matriks pembayaran komite angkatan {data.angkatan}
         </caption>
-        <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700">
+        <thead className="sticky top-0 z-20 bg-slate-100 text-slate-700">
           <tr>
             <th
               scope="col"
               className={cn(
-                'sticky left-0 z-20 border border-slate-200 bg-slate-100 text-center',
+                'sticky left-0 z-20 w-10 min-w-10 border border-slate-200 bg-slate-100 text-center',
                 compact ? 'px-1 py-1' : 'px-2 py-1.5',
               )}
             >
@@ -54,7 +55,7 @@ export function PaymentMatrix({
             <th
               scope="col"
               className={cn(
-                'sticky left-10 z-20 border border-slate-200 bg-slate-100 text-center',
+                'sticky left-10 z-20 w-16 min-w-16 border border-slate-200 bg-slate-100 text-center',
                 compact ? 'px-1 py-1' : 'px-2 py-1.5',
               )}
             >
@@ -63,7 +64,7 @@ export function PaymentMatrix({
             <th
               scope="col"
               className={cn(
-                'border border-slate-200 text-left',
+                'sticky left-[6.5rem] z-20 border border-slate-200 bg-slate-100 text-left',
                 compact ? 'min-w-[140px] px-2 py-1' : 'min-w-[180px] px-3 py-1.5',
               )}
             >
@@ -147,10 +148,12 @@ const RombelBlock = memo(function RombelBlock({
         </tr>
       )}
       {rombel.siswa.map((s, i) => (
-        <tr key={s.id} className={i % 2 === 1 ? 'bg-slate-50/60' : undefined}>
+        <tr key={s.id} className={i % 2 === 1 ? 'bg-slate-50' : 'bg-white'}>
           <td
             className={cn(
-              'sticky left-0 border border-slate-200 bg-inherit text-center',
+              // Latar solid (bukan transparan) supaya sel bulan tidak tembus
+              // di bawah kolom yang menempel saat tabel digulir mendatar.
+              'sticky left-0 z-10 w-10 min-w-10 border border-slate-200 bg-inherit text-center',
               compact ? 'px-1 py-1' : 'px-2 py-1.5',
             )}
           >
@@ -158,7 +161,7 @@ const RombelBlock = memo(function RombelBlock({
           </td>
           <td
             className={cn(
-              'sticky left-10 border border-slate-200 bg-inherit text-center font-mono text-[11px]',
+              'sticky left-10 z-10 w-16 min-w-16 border border-slate-200 bg-inherit text-center font-mono text-[11px]',
               compact ? 'px-1 py-1' : 'px-2 py-1.5',
             )}
           >
@@ -166,7 +169,7 @@ const RombelBlock = memo(function RombelBlock({
           </td>
           <td
             className={cn(
-              'border border-slate-200 text-slate-800',
+              'sticky left-[6.5rem] z-10 border border-slate-200 bg-inherit text-slate-800',
               compact ? 'px-2 py-1' : 'px-3 py-1.5',
             )}
           >
@@ -189,8 +192,9 @@ const CellView = memo(function CellView({ cell, compact }: { cell: MatrixCell | 
   const padding = compact ? 'px-1 py-1' : 'px-2 py-1.5'
   if (!cell || cell.status === 'BELUM') {
     return (
-      <td className={cn('border border-slate-200 text-center text-slate-300', padding)}>
-        -
+      <td className={cn('border border-slate-200 text-center text-slate-500', padding)}>
+        <span aria-hidden="true">–</span>
+        <span className="sr-only">Belum bayar</span>
       </td>
     )
   }
@@ -209,18 +213,27 @@ const CellView = memo(function CellView({ cell, compact }: { cell: MatrixCell | 
   // Waiver/keringanan
   return (
     <td className={cn('border border-slate-200 text-center', padding)}>
-      <span className="inline-flex items-center rounded-sm bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-amber-200">
+      <span
+        title={labelJenisKeringanan(cell.status)}
+        className="inline-flex items-center rounded-sm bg-warning/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-800 ring-1 ring-warning/40"
+      >
         {shortLabel(cell.status)}
       </span>
     </td>
   )
 })
 
+/**
+ * tanggalTransaksi adalah WITA naif (komponen UTC = jam WITA), jadi WAJIB
+ * dibaca dengan getter UTC. Getter waktu lokal menggeser transaksi setelah
+ * pukul 16.00 ke hari berikutnya di browser ber-zona WITA.
+ */
 function formatDmy(d: Date | string): string {
   const date = typeof d === 'string' ? new Date(d) : d
-  const dd = String(date.getDate()).padStart(2, '0')
-  const mm = String(date.getMonth() + 1).padStart(2, '0')
-  const yy = String(date.getFullYear()).slice(2)
+  if (Number.isNaN(date.getTime())) return '-'
+  const dd = String(date.getUTCDate()).padStart(2, '0')
+  const mm = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const yy = String(date.getUTCFullYear()).slice(2)
   return `${dd}/${mm}/${yy}`
 }
 

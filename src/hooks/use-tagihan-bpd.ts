@@ -4,7 +4,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { apiFetch, apiUpload, HttpError, apiFetchRaw } from '@/lib/http'
-import type { TagihanReviewResult, ReviewRow } from '@/services/tagihan-bpd.service'
+import { filenameFromResponse, triggerBlobDownload } from '@/hooks/use-export'
+import { formatAngka, hariIniWita } from '@/lib/format'
+import type {
+  ImportTagihanPreview,
+  TagihanReviewResult,
+  ReviewRow,
+} from '@/services/tagihan-bpd.service'
 
 export type { TagihanReviewResult, ReviewRow }
 
@@ -13,8 +19,12 @@ export interface ImportTagihanResult {
   totalRows: number
   upserted: number
   skipped: number
+  /** Baris bersumber BPD lama yang dihapus sebelum file baru dimuat. */
+  replaced: number
   parseErrors?: string[]
 }
+
+export type ImportTagihanPreviewResult = ImportTagihanPreview & { parseErrors?: string[] }
 
 export interface ImportManualResult {
   success: number
@@ -22,41 +32,27 @@ export interface ImportManualResult {
   errors: string[]
 }
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob)
-  try {
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    a.rel = 'noopener'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
-}
-
-function filenameFromResponse(res: Response, fallback: string): string {
-  const cd = res.headers.get('content-disposition')
-  if (!cd) return fallback
-  const star = /filename\*\s*=\s*(?:UTF-8''|)([^;]+)/i.exec(cd)
-  if (star?.[1]) {
-    try {
-      return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ''))
-    } catch {
-      /* fall through */
-    }
-  }
-  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(cd)
-  if (plain?.[1]) return plain[1].trim()
-  return fallback
-}
-
 export function useTagihanBpdReview() {
   return useQuery({
     queryKey: ['tagihan-bpd-review'],
     queryFn: () => apiFetch<TagihanReviewResult>('/api/v1/master-data/tagihan-bpd/review'),
+  })
+}
+
+/** Hitung dampak import (baris diganti/dihapus) TANPA mengubah data. */
+export function usePreviewImportTagihanBpd() {
+  return useMutation({
+    mutationFn: (file: File) => {
+      const fd = new FormData()
+      fd.append('file', file)
+      return apiUpload<ImportTagihanPreviewResult>('/api/v1/master-data/tagihan-bpd/import', fd, {
+        searchParams: { dryRun: '1' },
+      })
+    },
+    onError: (err) => {
+      const msg = err instanceof HttpError ? err.message : 'Gagal membaca file tagihan BPD.'
+      toast.error(msg)
+    },
   })
 }
 
@@ -70,7 +66,7 @@ export function useImportTagihanBpd() {
     },
     onSuccess: (data) => {
       toast.success(
-        `Import berhasil. ${data.upserted} baris dimuat, ${data.skipped} dilewati.`,
+        `Import selesai: ${formatAngka(data.upserted)} baris dimuat, ${formatAngka(data.replaced)} baris BPD lama diganti.`,
       )
       void qc.invalidateQueries({ queryKey: ['tagihan-bpd-review'] })
     },
@@ -99,7 +95,7 @@ export function useExportTagihanBpd() {
         throw new HttpError('EXPORT_FAILED', message, res.status)
       }
       const blob = await res.blob()
-      const date = new Date().toISOString().slice(0, 10)
+      const date = hariIniWita()
       const name = filenameFromResponse(res, `Tagihan_SMAN_1_DENPASAR_upload_${date}.xlsx`)
       triggerBlobDownload(blob, name)
     },
@@ -140,7 +136,7 @@ export function useImportManual() {
     },
     onSuccess: (data) => {
       toast.success(
-        `Import berhasil. ${data.success} periode keringanan ditambahkan.`,
+        `Import selesai: ${formatAngka(data.success)} periode keringanan ditambahkan.`,
       )
       void qc.invalidateQueries({ queryKey: ['tagihan-bpd-review'] })
     },
@@ -170,18 +166,21 @@ export interface AddManualTagihanResult {
 export function useAddManualTagihan() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: AddManualTagihanInput) =>
-      apiFetch<AddManualTagihanResult>('/api/v1/master-data/tagihan-bpd/manual', {
+    mutationFn: async (input: AddManualTagihanInput) => {
+      const data = await apiFetch<AddManualTagihanResult>('/api/v1/master-data/tagihan-bpd/manual', {
         method: 'POST',
         body: input,
-      }),
-    onSuccess: (data) => {
-      if (data.created) {
-        toast.success(`Tagihan ditambahkan untuk ${data.nama ?? '(siswa)'}`)
-        void qc.invalidateQueries({ queryKey: ['tagihan-bpd-review'] })
-      } else {
-        toast.error(data.reason ?? 'Tagihan tidak ditambahkan.')
+      })
+      // Server menjawab 200 + created:false bila tagihan tidak dibuat. Jadikan
+      // error supaya dialog tetap terbuka dan isian tidak hilang.
+      if (!data.created) {
+        throw new HttpError('NOT_CREATED', data.reason ?? 'Tagihan tidak ditambahkan.', 409)
       }
+      return data
+    },
+    onSuccess: (data) => {
+      toast.success(`Tagihan ditambahkan untuk ${data.nama ?? '(siswa)'}`)
+      void qc.invalidateQueries({ queryKey: ['tagihan-bpd-review'] })
     },
     onError: (err) => {
       const msg = err instanceof HttpError ? err.message : 'Gagal menambahkan tagihan.'
@@ -205,7 +204,24 @@ export interface BulkGenerateResult {
   paidViaManual: number
   hasKeringanan100: number
   hasPelunasan: number
+  /** Jumlah tagihan yang dibuat (atau akan dibuat, bila pratinjau). */
   created: number
+  dryRun?: boolean
+}
+
+/** Hitung berapa tagihan yang AKAN dibuat, tanpa menulis apa pun. */
+export function usePreviewBulkGenerateTagihan() {
+  return useMutation({
+    mutationFn: (input: BulkGenerateInput) =>
+      apiFetch<BulkGenerateResult>('/api/v1/master-data/tagihan-bpd/bulk-from-tunggakan', {
+        method: 'POST',
+        body: { ...input, dryRun: true },
+      }),
+    onError: (err) => {
+      const msg = err instanceof HttpError ? err.message : 'Gagal menghitung tagihan.'
+      toast.error(msg)
+    },
+  })
 }
 
 export function useBulkGenerateTagihan() {
@@ -217,13 +233,11 @@ export function useBulkGenerateTagihan() {
         body: input,
       }),
     onSuccess: (data) => {
-      toast.success(
-        `Generate selesai: ${data.created} tagihan baru. (sudah di master: ${data.alreadyInMaster}, sudah bayar rekon: ${data.paidViaRekon}, manual: ${data.paidViaManual}, keringanan 100%: ${data.hasKeringanan100}, pelunasan: ${data.hasPelunasan})`,
-      )
+      toast.success(`${formatAngka(data.created)} tagihan baru dibuat.`)
       void qc.invalidateQueries({ queryKey: ['tagihan-bpd-review'] })
     },
     onError: (err) => {
-      const msg = err instanceof HttpError ? err.message : 'Gagal generate tagihan.'
+      const msg = err instanceof HttpError ? err.message : 'Gagal membuat tagihan.'
       toast.error(msg)
     },
   })

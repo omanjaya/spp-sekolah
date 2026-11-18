@@ -1,19 +1,22 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   flexRender,
   getCoreRowModel,
-  getSortedRowModel,
   useReactTable,
   type ColumnDef,
   type SortingState,
   type VisibilityState,
 } from '@tanstack/react-table';
 import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -34,14 +37,7 @@ import { PageHeader } from '@/components/layouts/page-header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
   Select,
   SelectContent,
@@ -55,6 +51,15 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { apiFetch, HttpError } from '@/lib/http';
 import type { PembayaranDto } from '@/services/pembayaran.service';
+import {
+  NAMA_BULAN,
+  SUMBER_PEMBAYARAN_LABEL,
+  formatAngka,
+  formatPeriode,
+  formatRupiah,
+  formatTanggalWaktuNaif,
+  hariIniWita,
+} from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useDebounce } from '@/hooks/use-debounce';
 
@@ -71,47 +76,49 @@ interface TahunAjaranLite {
   isActive: boolean;
 }
 
-const MONTHS_ID = [
-  'Januari',
-  'Februari',
-  'Maret',
-  'April',
-  'Mei',
-  'Juni',
-  'Juli',
-  'Agustus',
-  'September',
-  'Oktober',
-  'November',
-  'Desember',
-];
+const MONTHS_ID = NAMA_BULAN;
 
-const rupiah = new Intl.NumberFormat('id-ID', {
-  style: 'currency',
-  currency: 'IDR',
-  maximumFractionDigits: 0,
-});
-
-function fmtRupiah(n: number | null | undefined): string {
-  return rupiah.format(Number(n ?? 0));
+function fmtRupiah(n: number | string | null | undefined): string {
+  return formatRupiah(Number(n ?? 0));
 }
 
-function fmtDate(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  // Tanggal transaksi dari BPD selalu WIB (wall-clock). Disimpan tanpa TZ info
-  // di DB, Prisma serialize sebagai UTC. Pakai UTC getter supaya wall-clock asli
-  // BPD tetap tampil tanpa shift TZ browser.
-  const dd = String(d.getUTCDate()).padStart(2, '0');
-  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const yy = d.getUTCFullYear();
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mi = String(d.getUTCMinutes()).padStart(2, '0');
-  return `${dd}/${mm}/${yy} ${hh}:${mi}`;
-}
+/**
+ * Tanggal transaksi dari BPD adalah jam WITA apa adanya (wall-clock), disimpan
+ * tanpa zona waktu. Formatter "naif" membaca komponen UTC-nya, sehingga jam asli
+ * BPD tampil tanpa bergeser mengikuti zona waktu browser.
+ */
+const fmtDate = formatTanggalWaktuNaif;
 
 function fmtPeriode(year: number, month: number): string {
-  return `${MONTHS_ID[month - 1] ?? month} ${year}`;
+  return formatPeriode(year, month);
+}
+
+/** Kolom yang bisa diurutkan di server (lihat resolveOrderBy di pembayaran.service). */
+const SERVER_SORTABLE = new Set([
+  'nis',
+  'nama',
+  'angkatan',
+  'periode',
+  'amount',
+  'biayaAdm',
+  'tanggalTransaksi',
+  'statusBayar',
+  'kodeCabang',
+  'tellerUser',
+  'noBukti',
+  'source',
+]);
+
+/** Ambil pesan error dari envelope API; jangan tampilkan JSON/HTML mentah. */
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  const text = await res.text().catch(() => '');
+  try {
+    const json = JSON.parse(text) as { error?: { message?: string } };
+    if (json.error?.message) return json.error.message;
+  } catch {
+    // bukan JSON
+  }
+  return `${fallback} (kode ${res.status}).`;
 }
 
 interface Filters {
@@ -144,7 +151,7 @@ const DEFAULT_HIDDEN: VisibilityState = {
   biayaAdm: false,
   source: false,
   catatan: false,
-  createdAt: false,
+  catatanSiswa: false,
 };
 
 export default function RekonsiliasiPage() {
@@ -165,26 +172,36 @@ function SiswaDetailPanel({
   const qc = useQueryClient();
   const [catatan, setCatatan] = useState('');
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
   // Sync catatan ke state saat row berubah
   useEffect(() => {
     setCatatan(row?.siswa?.catatan ?? '');
-    setTimeout(() => textRef.current?.focus(), 100);
+    setSaveError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [row?.siswa?.id]);
 
   async function saveCatatan() {
     if (!row?.siswa?.id) return;
     setSaving(true);
+    setSaveError(null);
     try {
+      // apiFetch sudah men-JSON-kan body — kirim objek, bukan string.
       await apiFetch(`/api/v1/siswa/${row.siswa.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ catatan: catatan || null }),
+        body: { catatan: catatan.trim() || null },
       });
-      await qc.invalidateQueries({ queryKey: ['pembayaran'] });
-      toast.success('Catatan disimpan');
-    } catch {
-      toast.error('Gagal menyimpan catatan');
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['pembayaran'] }),
+        qc.invalidateQueries({ queryKey: ['siswa'] }),
+      ]);
+      toast.success('Catatan siswa disimpan.');
+    } catch (err) {
+      const message =
+        err instanceof HttpError ? err.message : 'Gagal menyimpan catatan. Periksa koneksi lalu coba lagi.';
+      setSaveError(message);
+      toast.error(message);
     } finally {
       setSaving(false);
     }
@@ -195,9 +212,18 @@ function SiswaDetailPanel({
 
   return (
     <Sheet open={!!row} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent side="right" className="w-80 p-0 flex flex-col">
+      <SheetContent
+        side="right"
+        className="flex w-80 flex-col p-0"
+        aria-describedby={undefined}
+        onOpenAutoFocus={(e) => {
+          // Fokus ke judul panel dulu, bukan langsung ke kotak catatan.
+          e.preventDefault();
+          (e.currentTarget as HTMLElement).focus();
+        }}
+      >
         <SheetHeader className="border-b border-slate-200 px-5 py-4">
-          <SheetTitle className="text-sm font-semibold text-slate-900">Detail Siswa</SheetTitle>
+          <SheetTitle className="text-sm font-semibold text-slate-900">Detail Transaksi & Siswa</SheetTitle>
         </SheetHeader>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
@@ -222,7 +248,7 @@ function SiswaDetailPanel({
           </div>
           <div className="space-y-1">
             <p className="text-xs text-slate-500">Periode Bayar</p>
-            <p className="text-sm">{MONTHS_ID[(row.periodMonth ?? 1) - 1]} {row.periodYear}</p>
+            <p className="text-sm">{fmtPeriode(row.periodYear, row.periodMonth)}</p>
           </div>
           <div className="space-y-1">
             <p className="text-xs text-slate-500">No. Bukti</p>
@@ -232,30 +258,57 @@ function SiswaDetailPanel({
             <p className="text-xs text-slate-500">Cabang</p>
             <p className="text-sm">{row.kodeCabang ?? '—'}</p>
           </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <p className="text-xs text-slate-500">Nominal</p>
+              <p className="font-mono text-sm">{fmtRupiah(row.amount)}</p>
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs text-slate-500">Tgl. Transaksi</p>
+              <p className="font-mono text-xs">{fmtDate(row.tanggalTransaksi)}</p>
+            </div>
+          </div>
+          <div className="space-y-1">
+            <p className="text-xs text-slate-500">Catatan transaksi (dari import, tidak bisa diubah di sini)</p>
+            <p className="text-sm text-slate-700">{row.catatan || '—'}</p>
+          </div>
 
           <div className="border-t border-slate-100 pt-4 space-y-2">
-            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
-              <StickyNote className="h-3.5 w-3.5" />
+            <label
+              htmlFor="rekon-catatan-siswa"
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-700"
+            >
+              <StickyNote className="h-3.5 w-3.5" aria-hidden="true" />
               Catatan Siswa
             </label>
+            <p id="rekon-catatan-siswa-hint" className="text-xs text-slate-500">
+              Menempel pada siswa (bukan pada transaksi ini) dan tampil di kolom “Catatan Siswa”.
+            </p>
             <textarea
+              id="rekon-catatan-siswa"
+              aria-describedby="rekon-catatan-siswa-hint"
               ref={textRef}
               value={catatan}
               onChange={(e) => setCatatan(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveCatatan();
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void saveCatatan();
               }}
-              placeholder="Tulis catatan... (Ctrl+Enter untuk simpan)"
+              placeholder="Tulis catatan… (Ctrl+Enter untuk simpan)"
               rows={5}
               className="w-full resize-none rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
+            {saveError ? (
+              <p role="alert" className="text-xs text-destructive">
+                {saveError}
+              </p>
+            ) : null}
             <Button
               size="sm"
               className="w-full"
-              onClick={saveCatatan}
-              disabled={saving}
+              onClick={() => void saveCatatan()}
+              disabled={saving || !s?.id || catatan === (s?.catatan ?? '')}
             >
-              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
               Simpan Catatan
             </Button>
           </div>
@@ -322,7 +375,7 @@ function RekonsiliasiContent() {
     return out;
   }, [filters, debouncedSearch, page, limit, sorting]);
 
-  const { data, isLoading, isFetching, refetch } = useQuery<ListResponse>({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery<ListResponse>({
     queryKey: ['pembayaran', activeFilters],
     queryFn: async () => {
       const qs = new URLSearchParams(
@@ -332,8 +385,7 @@ function RekonsiliasiContent() {
         credentials: 'include',
       });
       if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(text.slice(0, 200) || `Gagal memuat data (${res.status})`);
+        throw new Error(await readErrorMessage(res, 'Gagal memuat data transaksi'));
       }
       const body = (await res.json()) as {
         success: boolean;
@@ -371,7 +423,7 @@ function RekonsiliasiContent() {
       {
         id: 'no',
         header: 'No',
-        size: 60,
+        size: 56,
         cell: ({ row }) => (
           <span className="text-xs text-slate-500 tabular-nums">
             {((meta?.page ?? page) - 1) * limit + row.index + 1}
@@ -382,14 +434,18 @@ function RekonsiliasiContent() {
       {
         id: 'nis',
         header: 'NIS',
-        size: 100,
+        size: 84,
         accessorFn: (r) => r.siswa?.nis ?? '',
         cell: ({ row }) => {
           const s = row.original.siswa;
           return s ? (
             <Link
               href={`/siswa/${s.id}`}
-              className="font-mono text-xs text-slate-700 hover:text-slate-900 hover:underline"
+              className="font-mono text-xs text-slate-700 underline-offset-2 hover:text-slate-900 hover:underline"
+              title="Buka halaman detail siswa"
+              // Jangan ikut membuka panel samping saat tautan diklik / ditekan Enter.
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
             >
               {s.nis}
             </Link>
@@ -401,10 +457,10 @@ function RekonsiliasiContent() {
       {
         id: 'nama',
         header: 'Nama',
-        size: 360,
+        size: 220,
         accessorFn: (r) => r.siswa?.nama ?? '',
         cell: ({ row }) => (
-          <span className="whitespace-nowrap text-sm text-slate-800">
+          <span className="block truncate text-sm text-slate-800" title={row.original.siswa?.nama ?? undefined}>
             {row.original.siswa?.nama ?? '—'}
           </span>
         ),
@@ -422,12 +478,14 @@ function RekonsiliasiContent() {
       {
         id: 'kelas',
         header: 'Kelas',
+        enableSorting: false,
         accessorFn: (r) => r.rombel?.grade ?? '',
         cell: ({ row }) => row.original.rombel?.grade ?? '—',
       },
       {
         id: 'rombel',
         header: 'Rombel',
+        enableSorting: false,
         accessorFn: (r) => r.rombel?.kode ?? '',
         cell: ({ row }) => (
           <span className="font-mono text-xs">{row.original.rombel?.kode ?? '—'}</span>
@@ -448,24 +506,24 @@ function RekonsiliasiContent() {
         header: 'Tagihan',
         accessorKey: 'amount',
         cell: ({ row }) => (
-          <span className="font-mono text-right tabular-nums">
+          <span className="block text-right font-mono tabular-nums">
             {fmtRupiah(row.original.amount)}
           </span>
         ),
       },
       {
         id: 'biayaAdm',
-        header: 'Biaya Adm',
+        header: 'Biaya Admin',
         accessorKey: 'biayaAdm',
         cell: ({ row }) => (
-          <span className="font-mono text-right tabular-nums text-slate-500">
+          <span className="block text-right font-mono tabular-nums text-slate-500">
             {fmtRupiah(row.original.biayaAdm)}
           </span>
         ),
       },
       {
         id: 'tanggalTransaksi',
-        header: 'Tgl Transaksi',
+        header: 'Tgl. Transaksi',
         accessorKey: 'tanggalTransaksi',
         cell: ({ row }) => (
           <span className="whitespace-nowrap font-mono text-xs">
@@ -479,9 +537,11 @@ function RekonsiliasiContent() {
         accessorKey: 'statusBayar',
         cell: ({ row }) => (
           <Badge
-            variant={row.original.statusBayar === 'TERBAYAR' ? 'default' : 'destructive'}
+            variant="outline"
             className={cn(
-              row.original.statusBayar === 'TERBAYAR' && 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100',
+              row.original.statusBayar === 'TERBAYAR'
+                ? 'border-success/40 bg-success/10 text-success'
+                : 'border-destructive/40 bg-destructive/10 text-destructive',
             )}
           >
             {row.original.statusBayar === 'TERBAYAR' ? 'Terbayar' : 'Dibatalkan'}
@@ -518,17 +578,14 @@ function RekonsiliasiContent() {
         accessorKey: 'source',
         cell: ({ row }) => (
           <span className="text-xs text-slate-500">
-            {row.original.source === 'IMPORT_EXCEL'
-              ? 'Excel'
-              : row.original.source === 'PASTE_SPREADSHEET'
-                ? 'Paste'
-                : 'Manual'}
+            {SUMBER_PEMBAYARAN_LABEL[row.original.source] ?? row.original.source}
           </span>
         ),
       },
       {
         id: 'alamat',
         header: 'Alamat',
+        enableSorting: false,
         accessorFn: (r) => r.siswa?.alamat ?? '',
         cell: ({ row }) => (
           <span className="text-xs text-slate-500">{row.original.siswa?.alamat ?? '—'}</span>
@@ -536,24 +593,40 @@ function RekonsiliasiContent() {
       },
       {
         id: 'catatan',
-        header: 'Catatan',
+        header: 'Catatan Transaksi',
+        enableSorting: false,
         accessorKey: 'catatan',
         cell: ({ row }) => (
           <span className="text-xs text-slate-500">{row.original.catatan ?? '—'}</span>
         ),
       },
+      {
+        id: 'catatanSiswa',
+        header: 'Catatan Siswa',
+        enableSorting: false,
+        accessorFn: (r) => r.siswa?.catatan ?? '',
+        cell: ({ row }) => (
+          <span className="text-xs text-slate-500">{row.original.siswa?.catatan || '—'}</span>
+        ),
+      },
     ],
-    [meta?.page, limit],
+    [meta?.page, page, limit],
   );
 
   const table = useReactTable({
     data: rows,
     columns,
     state: { sorting, columnVisibility },
-    onSortingChange: setSorting,
+    onSortingChange: (updater) => {
+      setSorting(updater);
+      setPage(1);
+    },
     onColumnVisibilityChange: setColumnVisibility,
     getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
+    // Pengurutan dilakukan server atas SELURUH data (bukan hanya halaman ini),
+    // jadi hanya kolom yang didukung server yang bisa diklik.
+    manualSorting: true,
+    enableSortingRemoval: false,
     manualPagination: true,
   });
 
@@ -573,21 +646,24 @@ function RekonsiliasiContent() {
       const ext = format === 'excel' ? 'xlsx' : 'pdf';
       const res = await fetch(`${endpoint}?${qs.toString()}`);
       if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(text.slice(0, 200) || `Gagal export (${res.status})`);
+        throw new Error(await readErrorMessage(res, 'Gagal mengunduh'));
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `rekonsiliasi-${new Date().toISOString().slice(0, 10)}.${ext}`;
+      a.download = `rekonsiliasi-${hariIniWita()}.${ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
       toast.success(`${format === 'excel' ? 'Excel' : 'PDF'} berhasil diunduh.`);
     } catch (err) {
-      toast.error(err instanceof HttpError ? err.message : `Gagal export ${format}.`);
+      toast.error(
+        err instanceof Error && err.message
+          ? err.message
+          : `Gagal mengunduh ${format === 'excel' ? 'Excel' : 'PDF'}.`,
+      );
     } finally {
       setExporting(null);
     }
@@ -610,7 +686,11 @@ function RekonsiliasiContent() {
     setPage(1);
   }
 
-  const years = Array.from({ length: 10 }, (_, i) => 2019 + i);
+  // 2019 s.d. tiga tahun ke depan (pelunasan bisa mencakup periode mendatang).
+  const years = useMemo(() => {
+    const last = Number(hariIniWita().slice(0, 4)) + 3;
+    return Array.from({ length: last - 2019 + 1 }, (_, i) => 2019 + i);
+  }, []);
   const totalRecords = meta?.total ?? 0;
   const totalPages = meta?.totalPages ?? 1;
 
@@ -618,18 +698,23 @@ function RekonsiliasiContent() {
     <div className="space-y-5">
       <PageHeader
         title="Data Rekonsiliasi"
-        description={`${totalRecords.toLocaleString('id-ID')} transaksi tercatat`}
+        description={
+          isError
+            ? 'Data transaksi gagal dimuat.'
+            : `${formatAngka(totalRecords)} transaksi${hasFilters ? ' sesuai filter' : ' tercatat'}`
+        }
         actions={
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={() => refetch()}>
               <RefreshCw className={cn('h-4 w-4', isFetching && 'animate-spin')} aria-hidden="true" />
-              Refresh
+              Muat Ulang
             </Button>
             <Button
               variant="outline"
               size="sm"
               onClick={() => onExport('pdf')}
               disabled={exporting !== null}
+              title="Unduh PDF sesuai filter yang sedang aktif"
             >
               {exporting === 'pdf' ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -642,6 +727,7 @@ function RekonsiliasiContent() {
               size="sm"
               onClick={() => onExport('excel')}
               disabled={exporting !== null}
+              title="Unduh Excel sesuai filter yang sedang aktif"
             >
               {exporting === 'excel' ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -665,14 +751,14 @@ function RekonsiliasiContent() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="NIS (angka) atau nama / no. bukti"
+              placeholder="Cari NIS, nama, atau no. bukti"
               className="pl-9"
               aria-label="Cari transaksi: ketik angka untuk cari NIS, atau teks untuk cari nama/nomor bukti"
             />
           </div>
 
           <div className="w-[140px]">
-            <label className="mb-1 block text-xs text-slate-500">Angkatan</label>
+            <label htmlFor="rekon-f-angkatan" className="mb-1 block text-xs text-slate-500">Angkatan</label>
             <Select
               value={filters.angkatan || 'all'}
               onValueChange={(v) => {
@@ -680,7 +766,7 @@ function RekonsiliasiContent() {
                 setPage(1);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger id="rekon-f-angkatan">
                 <SelectValue placeholder="Semua" />
               </SelectTrigger>
               <SelectContent>
@@ -695,7 +781,7 @@ function RekonsiliasiContent() {
           </div>
 
           <div className="w-[180px]">
-            <label className="mb-1 block text-xs text-slate-500">Tahun Ajaran</label>
+            <label htmlFor="rekon-f-ta" className="mb-1 block text-xs text-slate-500">Tahun Ajaran</label>
             <Select
               value={filters.tahunAjaranId || 'all'}
               onValueChange={(v) => {
@@ -703,7 +789,7 @@ function RekonsiliasiContent() {
                 setPage(1);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger id="rekon-f-ta">
                 <SelectValue placeholder="Semua" />
               </SelectTrigger>
               <SelectContent>
@@ -718,7 +804,7 @@ function RekonsiliasiContent() {
           </div>
 
           <div className="w-[120px]">
-            <label className="mb-1 block text-xs text-slate-500">Tahun</label>
+            <label htmlFor="rekon-f-tahun" className="mb-1 block text-xs text-slate-500">Tahun Periode</label>
             <Select
               value={filters.year || 'all'}
               onValueChange={(v) => {
@@ -726,12 +812,12 @@ function RekonsiliasiContent() {
                 setPage(1);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger id="rekon-f-tahun">
                 <SelectValue placeholder="Semua" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Semua</SelectItem>
-                {Array.from({ length: 10 }, (_, i) => 2019 + i).map((y) => (
+                {years.map((y) => (
                   <SelectItem key={y} value={String(y)}>
                     {y}
                   </SelectItem>
@@ -741,7 +827,7 @@ function RekonsiliasiContent() {
           </div>
 
           <div className="w-[140px]">
-            <label className="mb-1 block text-xs text-slate-500">Bulan</label>
+            <label htmlFor="rekon-f-bulan" className="mb-1 block text-xs text-slate-500">Bulan Periode</label>
             <Select
               value={filters.month || 'all'}
               onValueChange={(v) => {
@@ -749,7 +835,7 @@ function RekonsiliasiContent() {
                 setPage(1);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger id="rekon-f-bulan">
                 <SelectValue placeholder="Semua" />
               </SelectTrigger>
               <SelectContent>
@@ -764,8 +850,11 @@ function RekonsiliasiContent() {
           </div>
 
           <div className="w-[120px]">
-            <label className="mb-1 block text-xs text-slate-500">Cabang</label>
+            <label htmlFor="rekon-f-cabang" className="mb-1 block text-xs text-slate-500">
+              Cabang
+            </label>
             <Input
+              id="rekon-f-cabang"
               value={filters.kodeCabang}
               onChange={(e) => {
                 setFilters((f) => ({ ...f, kodeCabang: e.target.value }));
@@ -776,7 +865,7 @@ function RekonsiliasiContent() {
           </div>
 
           <div className="w-[140px]">
-            <label className="mb-1 block text-xs text-slate-500">Status</label>
+            <label htmlFor="rekon-f-status" className="mb-1 block text-xs text-slate-500">Status</label>
             <Select
               value={filters.status || 'all'}
               onValueChange={(v) => {
@@ -784,7 +873,7 @@ function RekonsiliasiContent() {
                 setPage(1);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger id="rekon-f-status">
                 <SelectValue placeholder="Semua" />
               </SelectTrigger>
               <SelectContent>
@@ -809,7 +898,7 @@ function RekonsiliasiContent() {
           {hasFilters ? (
             <Button variant="ghost" size="sm" onClick={resetFilters}>
               <X className="h-4 w-4" aria-hidden="true" />
-              Reset
+              Hapus Filter
             </Button>
           ) : null}
 
@@ -843,8 +932,17 @@ function RekonsiliasiContent() {
 
       {/* Table */}
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="overflow-auto">
-          <Table className="min-w-max border-separate border-spacing-0">
+        {/* Satu kontainer gulir (vertikal + horizontal) supaya header tetap terlihat. */}
+        <div
+          className="max-h-[calc(100vh-16rem)] min-h-[16rem] overflow-auto"
+          tabIndex={0}
+          role="region"
+          aria-label="Tabel transaksi — gulir untuk melihat kolom lain"
+        >
+          <table className="w-full min-w-max caption-bottom border-separate border-spacing-0 text-sm">
+            <caption className="sr-only">
+              Daftar transaksi pembayaran. Tekan Enter pada sebuah baris untuk membuka detail dan catatan siswa.
+            </caption>
             <TableHeader>
               {table.getHeaderGroups().map((group) => {
                 // Compute cumulative left offsets for sticky columns from actual visible sizes.
@@ -860,27 +958,57 @@ function RekonsiliasiContent() {
                       const size = header.getSize();
                       const isSticky = idx <= 2;
                       const leftOffset = isSticky ? stickyOffsets[idx] : undefined;
+                      const canSort = header.column.getCanSort() && SERVER_SORTABLE.has(header.column.id);
+                      const sorted = header.column.getIsSorted();
+                      const label = header.isPlaceholder
+                        ? null
+                        : flexRender(header.column.columnDef.header, header.getContext());
                       return (
                         <TableHead
                           key={header.id}
+                          scope="col"
                           style={{
                             width: size ? `${size}px` : undefined,
                             minWidth: size ? `${size}px` : undefined,
                             maxWidth: size ? `${size}px` : undefined,
-                            left: leftOffset,
+                            ...(isSticky ? ({ '--sticky-left': `${leftOffset ?? 0}px` } as CSSProperties) : {}),
                           }}
+                          aria-sort={
+                            canSort
+                              ? sorted === 'asc'
+                                ? 'ascending'
+                                : sorted === 'desc'
+                                  ? 'descending'
+                                  : 'none'
+                              : undefined
+                          }
                           className={cn(
-                            'h-9 whitespace-nowrap border-b border-slate-200 px-3 text-xs font-semibold uppercase tracking-wide text-slate-700 select-none',
-                            isSticky && 'sticky z-20 bg-slate-50',
-                            idx === 2 && 'border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]',
-                            header.column.getCanSort() && 'cursor-pointer hover:bg-slate-100',
+                            // Header selalu menempel di atas; 3 kolom pertama juga menempel di kiri (mulai layar md).
+                            'sticky top-0 z-20 h-9 whitespace-nowrap border-b border-slate-200 bg-slate-50 px-3 text-xs font-semibold uppercase tracking-wide text-slate-700',
+                            isSticky && 'md:left-[var(--sticky-left)] md:z-30',
+                            idx === 2 &&
+                              'md:border-r md:border-slate-200 md:shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]',
                           )}
-                          onClick={header.column.getToggleSortingHandler()}
-                          role={header.column.getCanSort() ? 'button' : undefined}
                         >
-                          {header.isPlaceholder
-                            ? null
-                            : flexRender(header.column.columnDef.header, header.getContext())}
+                          {canSort ? (
+                            <button
+                              type="button"
+                              onClick={header.column.getToggleSortingHandler()}
+                              className="-mx-1 inline-flex items-center gap-1 rounded px-1 py-0.5 uppercase hover:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              title="Urutkan seluruh data berdasarkan kolom ini"
+                            >
+                              {label}
+                              {sorted === 'asc' ? (
+                                <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                              ) : sorted === 'desc' ? (
+                                <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                              ) : (
+                                <ArrowUpDown className="h-3 w-3 text-slate-300" aria-hidden="true" />
+                              )}
+                            </button>
+                          ) : (
+                            label
+                          )}
                         </TableHead>
                       );
                     })}
@@ -899,6 +1027,26 @@ function RekonsiliasiContent() {
                     ))}
                   </TableRow>
                 ))
+              ) : isError ? (
+                <TableRow>
+                  <TableCell colSpan={table.getVisibleLeafColumns().length} className="h-40 text-center">
+                    <div
+                      role="alert"
+                      className="flex flex-col items-center gap-2 py-6 text-sm text-slate-600"
+                    >
+                      <AlertTriangle className="h-8 w-8 text-destructive" aria-hidden="true" />
+                      <p className="font-medium text-slate-900">Data transaksi gagal dimuat</p>
+                      <p className="max-w-md text-xs text-slate-500">
+                        {error instanceof Error ? error.message : 'Terjadi kesalahan.'} Ini bukan berarti
+                        tidak ada transaksi.
+                      </p>
+                      <Button variant="outline" size="sm" onClick={() => void refetch()}>
+                        <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                        Coba Lagi
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
               ) : rows.length === 0 ? (
                 <TableRow>
                   <TableCell
@@ -907,7 +1055,12 @@ function RekonsiliasiContent() {
                   >
                     <div className="flex flex-col items-center gap-2 py-6 text-sm text-slate-500">
                       <Inbox className="h-8 w-8 text-slate-300" aria-hidden="true" />
-                      Tidak ada transaksi sesuai filter.
+                      {hasFilters ? 'Tidak ada transaksi yang cocok dengan filter.' : 'Belum ada transaksi.'}
+                      {hasFilters ? (
+                        <Button variant="outline" size="sm" onClick={resetFilters}>
+                          Hapus Filter
+                        </Button>
+                      ) : null}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -920,11 +1073,21 @@ function RekonsiliasiContent() {
                     stickyOffsets.push(acc);
                     acc += c.column.getSize() || 0;
                   });
+                  const siswa = row.original.siswa;
                   return (
                     <TableRow
                       key={row.id}
-                      className="group cursor-pointer"
+                      className="group cursor-pointer focus-visible:outline-none"
+                      tabIndex={0}
+                      aria-label={`Buka detail ${siswa?.nama ?? 'transaksi'}${siswa?.nis ? ` (NIS ${siswa.nis})` : ''}, ${fmtPeriode(row.original.periodYear, row.original.periodMonth)}`}
                       onClick={() => setSelectedRow(row.original)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedRow(row.original);
+                        }
+                      }}
                     >
                       {row.getVisibleCells().map((cell, idx) => {
                         const size = cell.column.getSize();
@@ -937,14 +1100,13 @@ function RekonsiliasiContent() {
                               width: size ? `${size}px` : undefined,
                               minWidth: size ? `${size}px` : undefined,
                               maxWidth: size ? `${size}px` : undefined,
-                              left: leftOffset,
+                              ...(isSticky ? ({ '--sticky-left': `${leftOffset ?? 0}px` } as CSSProperties) : {}),
                             }}
                             className={cn(
-                              'border-b border-slate-100 px-3 py-1.5 text-sm',
-                              isSticky
-                                ? 'sticky z-10 bg-white group-hover:bg-slate-50'
-                                : 'group-hover:bg-slate-50',
-                              idx === 2 && 'border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]',
+                              'border-b border-slate-100 px-3 py-1.5 text-sm group-hover:bg-slate-50 group-focus-visible:bg-slate-100',
+                              isSticky && 'bg-white md:sticky md:left-[var(--sticky-left)] md:z-10',
+                              idx === 2 &&
+                                'md:border-r md:border-slate-200 md:shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]',
                             )}
                           >
                             {flexRender(cell.column.columnDef.cell, cell.getContext())}
@@ -956,7 +1118,7 @@ function RekonsiliasiContent() {
                 })
               )}
             </TableBody>
-          </Table>
+          </table>
         </div>
 
         {/* Footer: totals + pagination */}
@@ -964,7 +1126,7 @@ function RekonsiliasiContent() {
           <div className="flex flex-wrap items-center gap-5">
             <span>
               <strong className="text-slate-900">{rows.length}</strong> baris di halaman ini
-              {totalRecords > 0 ? ` dari ${totalRecords.toLocaleString('id-ID')} total` : ''}
+              {totalRecords > 0 ? ` dari ${formatAngka(totalRecords)} total` : ''}
             </span>
             <span className="font-mono">
               Total tagihan (halaman ini):{' '}
@@ -972,7 +1134,7 @@ function RekonsiliasiContent() {
             </span>
             {totalBiaya > 0 ? (
               <span className="font-mono">
-                Biaya adm:{' '}
+                Biaya admin (halaman ini):{' '}
                 <strong className="text-slate-900">{fmtRupiah(totalBiaya)}</strong>
               </span>
             ) : null}
@@ -980,7 +1142,7 @@ function RekonsiliasiContent() {
 
           <div className="flex items-center gap-3">
             <Select value={String(limit)} onValueChange={(v) => { setLimit(Number(v)); setPage(1); }}>
-              <SelectTrigger className="h-8 w-[90px]">
+              <SelectTrigger className="h-8 w-[100px]" aria-label="Jumlah baris per halaman">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -992,7 +1154,7 @@ function RekonsiliasiContent() {
               </SelectContent>
             </Select>
             <span className="tabular-nums">
-              Hal {meta?.page ?? page} / {totalPages}
+              Halaman {meta?.page ?? page} dari {Math.max(totalPages, 1)}
             </span>
             <Button
               variant="outline"

@@ -11,7 +11,7 @@ export default function ManualPembayaranPage() {
     <div className="space-y-6">
       <PageHeader
         title="Input Manual"
-        description="Catat satu pembayaran secara manual (misal pembayaran tunai / offline)."
+        description="Catat satu pembayaran secara manual (misal pembayaran tunai atau transfer di luar BPD)."
       />
 
       <Card className="max-w-2xl border-slate-200">
@@ -21,8 +21,8 @@ export default function ManualPembayaranPage() {
             Form Pembayaran Manual
           </CardTitle>
           <CardDescription>
-            Sumber dicatat sebagai MANUAL. No. Bukti tidak wajib. Periode yang sama untuk siswa yang sama
-            akan ditolak.
+            Pembayaran dicatat dengan sumber &ldquo;Input Manual&rdquo;. Satu siswa hanya bisa punya satu
+            pembayaran per bulan periode — periode yang sudah terbayar akan ditolak.
           </CardDescription>
         </CardHeader>
         <CardContent>

@@ -9,7 +9,7 @@ import { HttpError, apiFetchRaw } from '@/lib/http'
  * Trigger a file download in the browser from a Blob.
  * Uses a temporary <a download> element so we get the correct filename.
  */
-function triggerBlobDownload(blob: Blob, filename: string): void {
+export function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)
   try {
     const a = document.createElement('a')
@@ -25,7 +25,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   }
 }
 
-function filenameFromResponse(res: Response, fallback: string): string {
+export function filenameFromResponse(res: Response, fallback: string): string {
   const cd = res.headers.get('content-disposition')
   if (!cd) return fallback
   // Try `filename*=UTF-8''...` (RFC 5987) first, then `filename="..."`.

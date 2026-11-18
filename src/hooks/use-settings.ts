@@ -10,10 +10,12 @@ export const settingKeys = {
   list: () => ['settings', 'list'] as const,
 };
 
-export function useSettings() {
+/** @param enabled matikan untuk role yang tidak berhak (endpoint khusus Super Admin). */
+export function useSettings(enabled = true) {
   return useQuery({
     queryKey: settingKeys.list(),
     queryFn: () => apiFetch<SettingDTO[]>('/api/v1/settings'),
+    enabled,
   });
 }
 

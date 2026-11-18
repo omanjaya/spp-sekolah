@@ -12,6 +12,7 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import Link from 'next/link';
 import { useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -24,12 +25,26 @@ import {
   type SelectionState,
 } from '@/components/tables/import-preview-table';
 import { ConfirmDialog } from '@/components/feedback/confirm-dialog';
-import { useConfirmImport, usePreviewExcel } from '@/hooks/use-import';
+import { useConfirmImport, usePreviewExcel, type ImportConfirmResult } from '@/hooks/use-import';
+import { formatAngka, formatPeriode, formatRupiah, formatWaktuWita } from '@/lib/format';
 import { HttpError } from '@/lib/http';
 import type { ImportAction, ImportSelection } from '@/lib/validators/import.schema';
-import type { PreviewResult } from '@/services/import.service';
+import type { AnalyzedRow, PreviewResult } from '@/services/import.service';
 
-const nf = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 });
+const nf = { format: (n: number) => formatAngka(n) };
+
+/** Baris yang dikunci (tidak pernah diproses) — sama dengan aturan di server. */
+function isLocked(row: AnalyzedRow): boolean {
+  return row.status === 'DUPLIKAT_NO_BUKTI' || row.status === 'INVALID';
+}
+
+interface ImportOutcome {
+  fileName: string;
+  finishedAt: Date;
+  result: ImportConfirmResult;
+  /** Baris gagal, sudah digabung dengan data baris dari pratinjau. */
+  failed: Array<{ rowIndex: number; message: string; row?: AnalyzedRow }>;
+}
 
 function defaultSelections(preview: PreviewResult): SelectionState {
   const out: SelectionState = {};
@@ -50,7 +65,10 @@ export default function ImportPembayaranPage() {
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [selections, setSelections] = useState<SelectionState>({});
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [outcome, setOutcome] = useState<ImportOutcome | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
 
   const previewMut = usePreviewExcel();
   const confirmMut = useConfirmImport();
@@ -62,6 +80,8 @@ export default function ImportPembayaranPage() {
     }
     try {
       const res = await previewMut.mutateAsync(file);
+      setOutcome(null);
+      setFailure(null);
       setPreview(res);
       setSelections(defaultSelections(res));
       setTimeout(() => {
@@ -76,6 +96,14 @@ export default function ImportPembayaranPage() {
     setPreview(null);
     setSelections({});
     setFile(null);
+  }
+
+  /** Ganti/hapus file → pratinjau lama tidak berlaku lagi, buang supaya tidak ter-import. */
+  function onFileChange(next: File | null) {
+    setFile(next);
+    setPreview(null);
+    setSelections({});
+    setConfirmOpen(false);
   }
 
   const summary = useMemo(() => {
@@ -110,7 +138,7 @@ export default function ImportPembayaranPage() {
     };
     for (const r of preview.rows) {
       const sel = selections[r.rowIndex];
-      if (sel?.selected) {
+      if (sel?.selected && !isLocked(r)) {
         totalSelected += 1;
         byAction[sel.action] += 1;
         if (sel.action !== 'skip') totalAmount += r.amount;
@@ -123,8 +151,12 @@ export default function ImportPembayaranPage() {
 
   async function onConfirm() {
     if (!preview) return;
+    const rowByIndex = new Map(preview.rows.map((r) => [r.rowIndex, r]));
     const selectionsPayload: ImportSelection[] = Object.entries(selections)
-      .filter(([, s]) => s.selected)
+      .filter(([rowIndex, s]) => {
+        const row = rowByIndex.get(Number(rowIndex));
+        return s.selected && row !== undefined && !isLocked(row);
+      })
       .map(([rowIndex, s]) => ({ rowIndex: Number(rowIndex), action: s.action }));
 
     if (selectionsPayload.length === 0) {
@@ -137,16 +169,29 @@ export default function ImportPembayaranPage() {
         batchId: preview.batchId,
         selections: selectionsPayload,
       });
-      toast.success(
-        `Import selesai: ${res.success} baru, ${res.rolledForward ?? 0} dipindah ke bulan berikutnya, ${res.replaced} diganti, ${res.skipped} dilewati${
-          res.errors.length > 0 ? `, ${res.errors.length} error` : ''
-        }.`,
-      );
+      const failed = res.errors.map((e) => ({ ...e, row: rowByIndex.get(e.rowIndex) }));
+      setOutcome({
+        fileName: file?.name ?? 'file',
+        finishedAt: new Date(),
+        result: res,
+        failed,
+      });
+      setFailure(null);
+      if (failed.length > 0) {
+        toast.warning(`Import selesai, tetapi ${failed.length} baris gagal. Lihat rinciannya di halaman ini.`);
+      } else {
+        toast.success('Import selesai. Ringkasan hasil ada di halaman ini.');
+      }
       setConfirmOpen(false);
       reset();
+      setTimeout(() => {
+        resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 100);
     } catch (err) {
       setConfirmOpen(false);
-      toast.error(err instanceof HttpError ? err.message : 'Gagal menyimpan import.');
+      const message = err instanceof HttpError ? err.message : 'Gagal menyimpan import.';
+      setFailure(message);
+      toast.error(message);
     }
   }
 
@@ -154,8 +199,34 @@ export default function ImportPembayaranPage() {
     <div className="space-y-6">
       <PageHeader
         title="Import Pembayaran"
-        description="Upload file Excel rekonsiliasi dari asik.bpdbali. Sistem akan deteksi duplikat sebelum commit."
+        description="Unggah file Excel rekonsiliasi dari asik.bpdbali. Sistem memeriksa duplikat lebih dulu; tidak ada yang disimpan sebelum Anda menekan Import Sekarang."
       />
+
+      {failure ? (
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm"
+        >
+          <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="font-medium text-destructive">Import tidak selesai</p>
+            <p className="text-slate-700">{failure}</p>
+            <p className="text-xs text-slate-500">
+              Baris yang sudah tersimpan sebelum kegagalan tetap ada. Periksa{' '}
+              <Link href="/laporan/import-batches" className="underline">
+                Riwayat Import
+              </Link>{' '}
+              sebelum mengunggah ulang.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {outcome ? (
+        <div ref={resultRef}>
+          <ImportResultCard outcome={outcome} onDismiss={() => setOutcome(null)} />
+        </div>
+      ) : null}
 
       <Card className="border-slate-200">
         <CardHeader>
@@ -168,11 +239,15 @@ export default function ImportPembayaranPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <ExcelUploader file={file} onChange={setFile} disabled={previewMut.isPending} />
+          <ExcelUploader
+            file={file}
+            onChange={onFileChange}
+            disabled={previewMut.isPending || confirmMut.isPending}
+          />
           <div className="flex items-center justify-end gap-2">
             {preview ? (
               <Button variant="outline" onClick={reset} disabled={confirmMut.isPending}>
-                Reset
+                Mulai Ulang
               </Button>
             ) : null}
             <Button onClick={runPreview} disabled={!file || previewMut.isPending}>
@@ -186,24 +261,27 @@ export default function ImportPembayaranPage() {
       </Card>
 
       {preview ? (
-        <div ref={previewRef}>
+        <div ref={previewRef} className="space-y-6">
           {preview.alreadyImported ? (
-            <div className="flex items-start gap-3 rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-              <ShieldAlert className="mt-0.5 h-5 w-5" aria-hidden="true" />
+            <div className="flex items-start gap-3 rounded-md border border-warning/40 bg-warning/10 p-4 text-sm text-slate-800">
+              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-warning" aria-hidden="true" />
               <div>
                 <p className="font-medium">File ini sudah pernah diimport.</p>
-                <p className="text-amber-800">
-                  Batch sebelumnya: <span className="font-mono">{preview.alreadyImported.batchId}</span> pada{' '}
-                  {new Date(preview.alreadyImported.at).toLocaleString('id-ID')}. Anda masih bisa lanjut bila
-                  ada perbaikan — duplikat akan otomatis di-skip.
+                <p className="text-slate-700">
+                  Import sebelumnya pada {formatWaktuWita(preview.alreadyImported.at)} (kode{' '}
+                  <span className="font-mono text-xs">{preview.alreadyImported.batchId}</span>). Anda masih
+                  bisa lanjut bila ada perbaikan — baris dengan no. bukti yang sama otomatis dilewati.
                 </p>
               </div>
             </div>
           ) : null}
 
           {preview.parseErrors.length > 0 ? (
-            <div className="flex items-start gap-3 rounded-md border border-destructive/40 bg-red-50 p-4 text-sm text-red-900">
-              <AlertTriangle className="mt-0.5 h-5 w-5" aria-hidden="true" />
+            <div
+              role="alert"
+              className="flex items-start gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm text-slate-800"
+            >
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" aria-hidden="true" />
               <div className="space-y-1">
                 <p className="font-medium">Masalah saat membaca file:</p>
                 <ul className="list-disc pl-4 text-xs">
@@ -219,12 +297,18 @@ export default function ImportPembayaranPage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <FileSpreadsheet className="h-4 w-4 text-slate-500" aria-hidden="true" />
-                Preview
+                Pratinjau
               </CardTitle>
               <CardDescription>
                 {nf.format(preview.totalRows)} baris dari sheet{' '}
-                <span className="font-medium">{preview.sheetName ?? '—'}</span>. Hash:{' '}
-                <span className="font-mono text-xs">{preview.fileHash.slice(0, 12)}…</span>
+                <span className="font-medium">{preview.sheetName ?? '—'}</span>
+                {file ? (
+                  <>
+                    {' '}
+                    · file <span className="font-medium">{file.name}</span>
+                  </>
+                ) : null}
+                . Centang baris yang ingin disimpan dan pilih tindakannya.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -246,13 +330,13 @@ export default function ImportPembayaranPage() {
                   Deteksi per Status
                 </CardTitle>
                 <CardDescription>
-                  Total {nf.format(preview.totalRows)} baris diklasifikasi ke 5 kategori berdasarkan data yang sudah ada.
+                  Total {nf.format(preview.totalRows)} baris dikelompokkan ke 5 kategori berdasarkan data yang sudah ada.
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <ul className="divide-y divide-slate-100 text-sm">
                   <StatusRow
-                    icon={<CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />}
+                    icon={<CheckCircle2 className="h-4 w-4 text-success" aria-hidden="true" />}
                     label="Baru"
                     description="NIS dikenal, periode belum pernah dibayar, bukti unik"
                     count={preview.counts.BARU}
@@ -267,23 +351,23 @@ export default function ImportPembayaranPage() {
                     autoSkip
                   />
                   <StatusRow
-                    icon={<AlertTriangle className="h-4 w-4 text-amber-600" aria-hidden="true" />}
+                    icon={<AlertTriangle className="h-4 w-4 text-warning" aria-hidden="true" />}
                     label="Duplikat Periode"
-                    description="Siswa sudah ada pembayaran untuk periode yang sama (beda bukti) — pilih Lewati atau Ganti"
+                    description="Siswa sudah punya pembayaran untuk bulan yang sama (beda no. bukti). Bawaan: otomatis dicentang dan dipindah ke bulan berikutnya yang belum dibayar. Bisa diubah per baris menjadi Lewati atau Ganti (menimpa pembayaran lama)"
                     count={preview.counts.DUPLIKAT_PERIODE}
                     color="amber"
                   />
                   <StatusRow
-                    icon={<ShieldQuestion className="h-4 w-4 text-amber-600" aria-hidden="true" />}
+                    icon={<ShieldQuestion className="h-4 w-4 text-warning" aria-hidden="true" />}
                     label="NIS Tidak Dikenal"
-                    description="NIS belum ada di master siswa — pilih Buat siswa atau Lewati"
+                    description="NIS belum ada di data siswa. Bawaan: tidak dicentang. Pilih Buat siswa + import, atau biarkan dilewati"
                     count={preview.counts.NIS_TIDAK_DIKENAL}
                     color="amber"
                   />
                   <StatusRow
-                    icon={<XCircle className="h-4 w-4 text-red-600" aria-hidden="true" />}
-                    label="Invalid"
-                    description="Data rusak / field wajib kosong — tidak bisa diimport"
+                    icon={<XCircle className="h-4 w-4 text-destructive" aria-hidden="true" />}
+                    label="Tidak Valid"
+                    description="Data rusak atau kolom wajib kosong — tidak bisa diimport"
                     count={preview.counts.INVALID}
                     color="red"
                     autoSkip
@@ -300,23 +384,24 @@ export default function ImportPembayaranPage() {
                   Aksi yang Dipilih
                 </CardTitle>
                 <CardDescription>
-                  Transactional — semua-atau-rollback.
+                  Tiap baris disimpan sendiri-sendiri. Bila ada baris yang gagal, baris lain tetap
+                  tersimpan dan baris yang gagal ditampilkan setelah import selesai.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
                 <ActionRow
-                  icon={<CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />}
+                  icon={<CheckCircle2 className="h-4 w-4 text-success" aria-hidden="true" />}
                   label="Import baru"
                   count={summary.byAction.import}
                 />
                 <ActionRow
-                  icon={<AlertTriangle className="h-4 w-4 text-amber-600" aria-hidden="true" />}
+                  icon={<AlertTriangle className="h-4 w-4 text-warning" aria-hidden="true" />}
                   label="Pindah ke bulan berikutnya"
                   count={summary.byAction.roll_forward}
                 />
                 <ActionRow
-                  icon={<AlertTriangle className="h-4 w-4 text-orange-600" aria-hidden="true" />}
-                  label="Ganti pembayaran lama"
+                  icon={<AlertTriangle className="h-4 w-4 text-destructive" aria-hidden="true" />}
+                  label="Ganti (timpa) pembayaran lama"
                   count={summary.byAction.replace}
                 />
                 <ActionRow
@@ -334,15 +419,15 @@ export default function ImportPembayaranPage() {
                   </div>
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-slate-500">Nominal akan masuk</span>
-                    <span className="font-mono text-base font-semibold text-emerald-700">
-                      Rp {nf.format(summary.totalAmount)}
+                    <span className="font-mono text-base font-semibold text-success">
+                      {formatRupiah(summary.totalAmount)}
                     </span>
                   </div>
                 </div>
 
                 <Button
                   onClick={() => setConfirmOpen(true)}
-                  disabled={summary.totalSelected === 0 || confirmMut.isPending}
+                  disabled={summary.totalSelected - summary.byAction.skip <= 0 || confirmMut.isPending}
                   className="w-full"
                 >
                   {confirmMut.isPending ? (
@@ -358,13 +443,44 @@ export default function ImportPembayaranPage() {
             open={confirmOpen}
             onOpenChange={setConfirmOpen}
             title="Konfirmasi import pembayaran"
+            variant={summary.byAction.replace > 0 ? 'destructive' : 'default'}
             description={
-              <span>
-                {nf.format(summary.totalSelected)} baris akan diproses. Total nominal{' '}
-                <span className="font-semibold">Rp {nf.format(summary.totalAmount)}</span>. Lanjutkan?
+              <span className="block space-y-2 text-left">
+                <span className="block">
+                  File <span className="font-medium text-slate-900">{file?.name ?? '—'}</span> —{' '}
+                  {nf.format(summary.totalSelected - summary.byAction.skip)} baris akan disimpan, total{' '}
+                  <span className="font-semibold text-slate-900">{formatRupiah(summary.totalAmount)}</span>:
+                </span>
+                <span className="block rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700">
+                  <span className="block">• {nf.format(summary.byAction.import)} pembayaran baru</span>
+                  <span className="block">
+                    • {nf.format(summary.byAction.roll_forward)} dipindah ke bulan berikutnya yang belum dibayar
+                  </span>
+                  <span className="block">
+                    • {nf.format(summary.byAction.create_siswa)} siswa baru dibuat (NIS belum dikenal) + pembayarannya
+                  </span>
+                  <span
+                    className={
+                      summary.byAction.replace > 0 ? 'block font-semibold text-destructive' : 'block'
+                    }
+                  >
+                    • {nf.format(summary.byAction.replace)} pembayaran lama DITIMPA dengan data dari file ini
+                  </span>
+                </span>
+                {summary.byAction.replace > 0 ? (
+                  <span className="block text-destructive">
+                    Pembayaran yang ditimpa tidak bisa dikembalikan dari halaman ini. Pastikan pilihan
+                    “Ganti” memang disengaja.
+                  </span>
+                ) : null}
+                <span className="block">Lanjutkan?</span>
               </span>
             }
-            confirmLabel="Ya, import"
+            confirmLabel={
+              summary.byAction.replace > 0
+                ? `Ya, import dan timpa ${nf.format(summary.byAction.replace)} pembayaran`
+                : 'Ya, import'
+            }
             onConfirm={onConfirm}
             isLoading={confirmMut.isPending}
           />
@@ -386,9 +502,9 @@ interface StatusRowProps {
 function StatusRow({ icon, label, description, count, color, autoSkip }: StatusRowProps) {
   const dim = count === 0;
   const countClass = {
-    emerald: 'text-emerald-700',
-    amber: 'text-amber-700',
-    red: 'text-red-700',
+    emerald: 'text-success',
+    amber: 'text-warning',
+    red: 'text-destructive',
     slate: 'text-slate-700',
   }[color];
   return (
@@ -399,7 +515,7 @@ function StatusRow({ icon, label, description, count, color, autoSkip }: StatusR
           <span className="font-medium text-slate-800">{label}</span>
           {autoSkip ? (
             <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-600">
-              Auto-skip
+              Otomatis dilewati
             </span>
           ) : null}
         </div>
@@ -429,6 +545,108 @@ function ActionRow({ icon, label, count }: ActionRowProps) {
         <span className="text-slate-700">{label}</span>
       </div>
       <span className="font-mono font-semibold tabular-nums text-slate-900">{nf.format(count)}</span>
+    </div>
+  );
+}
+
+function ImportResultCard({ outcome, onDismiss }: { outcome: ImportOutcome; onDismiss: () => void }) {
+  const { result, failed } = outcome;
+  const hasFailed = failed.length > 0;
+  return (
+    <Card className={hasFailed ? 'border-warning/50' : 'border-success/40'} role="status" aria-live="polite">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          {hasFailed ? (
+            <AlertTriangle className="h-4 w-4 text-warning" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 text-success" aria-hidden="true" />
+          )}
+          {hasFailed ? 'Import selesai dengan baris gagal' : 'Import selesai'}
+        </CardTitle>
+        <CardDescription>
+          File <span className="font-medium">{outcome.fileName}</span> · {formatWaktuWita(outcome.finishedAt)} ·
+          kode <span className="font-mono text-xs">{result.importBatchId}</span>
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3 lg:grid-cols-6">
+          <ResultStat label="Pembayaran baru" value={result.success} />
+          <ResultStat label="Pindah bulan berikutnya" value={result.rolledForward ?? 0} />
+          <ResultStat label="Pembayaran lama ditimpa" value={result.replaced} tone={result.replaced > 0 ? 'warning' : undefined} />
+          <ResultStat label="Siswa baru dibuat" value={result.createdSiswa ?? 0} />
+          <ResultStat label="Dilewati" value={result.skipped} />
+          <ResultStat label="Gagal" value={failed.length} tone={hasFailed ? 'destructive' : undefined} />
+        </dl>
+
+        {hasFailed ? (
+          <div className="space-y-2">
+            <p className="text-sm font-medium text-slate-800">
+              Baris yang gagal ({formatAngka(failed.length)}) — belum tersimpan, perbaiki lalu unggah ulang:
+            </p>
+            <div className="max-h-80 overflow-auto rounded-md border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-600">
+                  <tr>
+                    <th scope="col" className="px-3 py-2 font-medium">Baris</th>
+                    <th scope="col" className="px-3 py-2 font-medium">NIS</th>
+                    <th scope="col" className="px-3 py-2 font-medium">Nama</th>
+                    <th scope="col" className="px-3 py-2 font-medium">Periode</th>
+                    <th scope="col" className="px-3 py-2 font-medium">No. Bukti</th>
+                    <th scope="col" className="px-3 py-2 font-medium">Penyebab</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {failed.map((f) => (
+                    <tr key={f.rowIndex}>
+                      <td className="px-3 py-2 font-mono">{f.rowIndex + 1}</td>
+                      <td className="px-3 py-2 font-mono">{f.row?.nis ?? '—'}</td>
+                      <td className="px-3 py-2">{f.row?.nama || '—'}</td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        {f.row?.periodYear && f.row?.periodMonth
+                          ? formatPeriode(f.row.periodYear, f.row.periodMonth, true)
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2 font-mono">{f.row?.noBukti || '—'}</td>
+                      <td className="px-3 py-2 text-destructive">{f.message}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/laporan/import-batches">Riwayat Import</Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/rekonsiliasi">Lihat Data Transaksi</Link>
+          </Button>
+          <Button variant="ghost" size="sm" onClick={onDismiss}>
+            Tutup ringkasan
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function ResultStat({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone?: 'warning' | 'destructive';
+}) {
+  const toneClass =
+    tone === 'destructive' ? 'text-destructive' : tone === 'warning' ? 'text-warning' : 'text-slate-900';
+  return (
+    <div className="rounded-md border border-slate-200 px-3 py-2">
+      <dt className="text-xs text-slate-500">{label}</dt>
+      <dd className={`font-mono text-lg font-semibold tabular-nums ${toneClass}`}>{formatAngka(value)}</dd>
     </div>
   );
 }

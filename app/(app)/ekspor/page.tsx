@@ -3,14 +3,15 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
+  AlertTriangle,
   Archive,
   ArrowRight,
-  Download,
   FileSpreadsheet,
   FileText,
   GraduationCap,
   Loader2,
   Package,
+  RefreshCw,
 } from 'lucide-react'
 import Link from 'next/link'
 
@@ -22,7 +23,6 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { apiFetch } from '@/lib/http'
-import { toast } from 'sonner'
 import type { RombelDTO, TahunAjaranDTO } from '@/types/domain'
 import { useExportBatch, useExportExcel, useExportPdf } from '@/hooks/use-export'
 import { cn } from '@/lib/utils'
@@ -35,8 +35,86 @@ interface AngkatanPreset {
   label: string
 }
 
+function ErrorBox({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
+    >
+      <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 flex-1">{message}</span>
+      <Button variant="outline" size="sm" onClick={onRetry} className="gap-2">
+        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+        Coba lagi
+      </Button>
+    </div>
+  )
+}
+
+type PreviewState =
+  | { status: 'idle' }
+  | { status: 'checking' }
+  | { status: 'ok' }
+  | { status: 'error'; message: string }
+
+function previewUrl(rombelId: string): string {
+  return `/api/v1/export/preview/pdf/${encodeURIComponent(rombelId)}`
+}
+
+/**
+ * Periksa dulu apakah server bisa membuat pratinjau, supaya kegagalan tampil
+ * sebagai pesan — bukan JSON mentah di dalam bingkai. Bingkai tetap memuat
+ * URL aslinya (CSP halaman tidak mengizinkan `blob:` sebagai sumber bingkai);
+ * badan respons pemeriksaan dibatalkan begitu statusnya diketahui.
+ */
+function usePdfPreviewCheck(rombelId: string, attempt: number): PreviewState {
+  const [state, setState] = useState<PreviewState>({ status: 'idle' })
+
+  useEffect(() => {
+    if (!rombelId) {
+      setState({ status: 'idle' })
+      return
+    }
+    const controller = new AbortController()
+    setState({ status: 'checking' })
+
+    void (async () => {
+      try {
+        const res = await fetch(previewUrl(rombelId), { signal: controller.signal })
+        if (!res.ok) {
+          let message = `server menjawab ${res.status}`
+          try {
+            const json = (await res.json()) as { error?: { message?: string } }
+            if (json?.error?.message) message = json.error.message
+          } catch {
+            /* bukan JSON */
+          }
+          throw new Error(message)
+        }
+        void res.body?.cancel().catch(() => undefined)
+        if (!controller.signal.aborted) setState({ status: 'ok' })
+      } catch (err) {
+        if (controller.signal.aborted) return
+        setState({
+          status: 'error',
+          message: err instanceof Error ? err.message : 'tidak dapat menghubungi server',
+        })
+      }
+    })()
+
+    return () => controller.abort()
+  }, [rombelId, attempt])
+
+  return state
+}
+
 export default function EksporPage() {
-  const { data: tahunAjaranList, isLoading: loadingTA } = useQuery({
+  const {
+    data: tahunAjaranList,
+    isLoading: loadingTA,
+    isError: errorTA,
+    refetch: refetchTA,
+  } = useQuery({
     queryKey: ['tahun-ajaran', 'all'],
     queryFn: () => apiFetch<TahunAjaranDTO[]>('/api/v1/tahun-ajaran'),
   })
@@ -100,7 +178,12 @@ export default function EksporPage() {
   }, [activePresets, selectedPreset])
 
   // Rombels untuk angkatan terpilih: filter rombels di TA terpilih yang grade-nya match
-  const { data: rombelPayload, isLoading: loadingRombel } = useQuery({
+  const {
+    data: rombelPayload,
+    isLoading: loadingRombel,
+    isError: errorRombel,
+    refetch: refetchRombel,
+  } = useQuery({
     queryKey: ['rombel', 'preset', selectedPreset?.tahunAjaranId, selectedPreset?.grade],
     queryFn: () =>
       apiFetch<RombelDTO[]>('/api/v1/rombel', {
@@ -121,7 +204,6 @@ export default function EksporPage() {
   useEffect(() => {
     setSelectedRombelIds(new Set())
     setPreviewRombelId('')
-    setIframeLoading(true)
   }, [selectedPreset?.tahunAjaranId, selectedPreset?.grade])
 
   // Auto-select first rombel for preview saat data load
@@ -131,7 +213,7 @@ export default function EksporPage() {
     }
   }, [rombels, previewRombelId])
 
-  const [iframeLoading, setIframeLoading] = useState(true)
+  const [previewAttempt, setPreviewAttempt] = useState(0)
 
   const pdfMutation = useExportPdf()
   const excelMutation = useExportExcel()
@@ -142,10 +224,6 @@ export default function EksporPage() {
     if (next.has(id)) next.delete(id)
     else next.add(id)
     setSelectedRombelIds(next)
-    if (!previewRombelId && next.size > 0) {
-      setPreviewRombelId(id)
-      setIframeLoading(true)
-    }
   }
 
   const toggleAllRombels = (): void => {
@@ -156,9 +234,18 @@ export default function EksporPage() {
     }
   }
 
-  const activeRombelId = previewRombelId || Array.from(selectedRombelIds)[0] || ''
+  // Dua pilihan yang terpisah dan diberi nama jelas:
+  //  - rombel yang DITAMPILKAN (klik nama)  → pratinjau + unduh satu rombel
+  //  - rombel yang DICENTANG                → unduh banyak sekaligus (ZIP)
+  const activeRombelId = previewRombelId
+  const activeRombel = rombels.find((r) => r.id === activeRombelId)
+  const activeKode = activeRombel?.kode ?? ''
   const canDownloadOne = Boolean(activeRombelId)
   const canDownloadBatch = selectedRombelIds.size > 0
+  const batchFormat = batchMutation.isPending ? batchMutation.variables?.format : undefined
+  const preview = usePdfPreviewCheck(activeRombelId, previewAttempt)
+  const [iframeLoadedFor, setIframeLoadedFor] = useState('')
+  const iframeReady = preview.status === 'ok' && iframeLoadedFor === activeRombelId
 
   const handleDownloadPdf = (): void => {
     if (activeRombelId) pdfMutation.mutate(activeRombelId)
@@ -183,19 +270,23 @@ export default function EksporPage() {
         description="Unduh matriks pembayaran komite per rombel dalam format PDF atau Excel."
       />
 
-      {/* Link ke BPD Upload */}
-      <Card className="border-blue-100 bg-blue-50/50">
-        <CardContent className="flex items-center justify-between py-4">
+      {/* Tautan ke halaman Tagihan BPD */}
+      <Card className="border-slate-200 bg-slate-50/60">
+        <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
           <div className="flex items-center gap-3">
-            <FileSpreadsheet className="h-5 w-5 text-blue-500" aria-hidden="true" />
+            <FileSpreadsheet className="h-5 w-5 text-slate-500" aria-hidden="true" />
             <div>
-              <p className="text-sm font-medium text-slate-800">Upload Tagihan ke asik.bpdbali?</p>
-              <p className="text-xs text-slate-500">Edit dan export tagihan belum bayar di halaman BPD Upload.</p>
+              <p className="text-sm font-medium text-slate-800">
+                Mau mengunggah tagihan ke asik.bpdbali?
+              </p>
+              <p className="text-xs text-slate-500">
+                File tagihan yang belum dibayar disiapkan di halaman Tagihan BPD.
+              </p>
             </div>
           </div>
-          <Button asChild variant="outline" size="sm" className="gap-1.5 border-blue-200 text-blue-700 hover:bg-blue-100">
+          <Button asChild variant="outline" size="sm" className="gap-1.5">
             <Link href="/master-data/tagihan">
-              Buka BPD Upload <ArrowRight className="h-3.5 w-3.5" />
+              Buka Tagihan BPD <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           </Button>
         </CardContent>
@@ -233,6 +324,11 @@ export default function EksporPage() {
             <Skeleton className="h-24 w-full" />
             <Skeleton className="h-24 w-full" />
           </div>
+        ) : errorTA ? (
+          <ErrorBox
+            message="Gagal memuat daftar tahun ajaran."
+            onRetry={() => void refetchTA()}
+          />
         ) : presetsToShow.length === 0 ? (
           <EmptyState
             icon={GraduationCap}
@@ -263,6 +359,7 @@ export default function EksporPage() {
                   key={`${preset.tahunAjaranId}-${preset.grade}`}
                   type="button"
                   onClick={() => setSelectedPreset(preset)}
+                  aria-pressed={isSelected}
                   className={cn(
                     'rounded-lg border p-4 text-left transition-colors',
                     isSelected
@@ -308,23 +405,30 @@ export default function EksporPage() {
         )}
       </div>
 
-      {/* Rombel + Preview + Action */}
+      {/* Rombel + pratinjau + unduh */}
       {selectedPreset ? (
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[340px_1fr]">
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[340px_minmax(0,1fr)]">
           <Card className="border-slate-200">
             <CardHeader>
               <CardTitle className="text-base font-semibold">
-                Pilih Rombel — Kelas {selectedPreset.grade}
+                Rombel Kelas {selectedPreset.grade}
               </CardTitle>
               <CardDescription>
-                {rombels.length > 0
-                  ? `${rombels.length} rombel tersedia di TA ${selectedPreset.tahunAjaranKode}.`
-                  : 'Belum ada data rombel.'}
+                {errorRombel
+                  ? `TA ${selectedPreset.tahunAjaranKode}`
+                  : loadingRombel
+                    ? 'Memuat daftar rombel...'
+                    : `${rombels.length} rombel di TA ${selectedPreset.tahunAjaranKode}. Klik nama untuk menampilkan; centang untuk mengunduh beberapa sekaligus.`}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               {loadingRombel ? (
                 <Skeleton className="h-48 w-full" />
+              ) : errorRombel ? (
+                <ErrorBox
+                  message="Gagal memuat daftar rombel."
+                  onRetry={() => void refetchRombel()}
+                />
               ) : rombels.length === 0 ? (
                 <p className="text-xs text-slate-500">
                   Tidak ada rombel kelas {selectedPreset.grade} di tahun ajaran ini.
@@ -333,13 +437,11 @@ export default function EksporPage() {
                 <>
                   <label className="flex cursor-pointer items-center gap-2 rounded-sm border border-dashed border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
                     <Checkbox
-                      checked={
-                        selectedRombelIds.size === rombels.length && rombels.length > 0
-                      }
+                      checked={selectedRombelIds.size === rombels.length && rombels.length > 0}
                       onCheckedChange={toggleAllRombels}
-                      aria-label="Pilih semua rombel"
+                      aria-label="Centang semua rombel"
                     />
-                    Pilih semua ({rombels.length})
+                    Centang semua ({rombels.length})
                   </label>
 
                   <div className="max-h-[420px] space-y-1 overflow-y-auto rounded-md border border-slate-200 p-1">
@@ -357,15 +459,14 @@ export default function EksporPage() {
                           <Checkbox
                             checked={checked}
                             onCheckedChange={() => toggleRombel(r.id)}
-                            aria-label={`Pilih ${r.kode}`}
+                            aria-label={`Centang ${r.kode} untuk unduhan gabungan`}
                           />
                           <button
                             type="button"
-                            onClick={() => {
-                              setPreviewRombelId(r.id)
-                              setIframeLoading(true)
-                            }}
-                            className="flex-1 cursor-pointer text-left hover:text-slate-900"
+                            onClick={() => setPreviewRombelId(r.id)}
+                            aria-pressed={isPreview}
+                            aria-label={`Tampilkan ${r.kode}`}
+                            className="min-w-0 flex-1 cursor-pointer truncate rounded text-left hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             <span className="font-medium text-slate-800">{r.kode}</span>
                             {r.waliKelas ? (
@@ -373,8 +474,8 @@ export default function EksporPage() {
                             ) : null}
                           </button>
                           {isPreview ? (
-                            <Badge variant="outline" className="h-5 text-[10px]">
-                              Preview
+                            <Badge variant="outline" className="h-5 shrink-0 text-[10px]">
+                              Ditampilkan
                             </Badge>
                           ) : null}
                         </div>
@@ -384,83 +485,118 @@ export default function EksporPage() {
                 </>
               )}
 
-              {/* Action bar */}
-              <div className="space-y-3 border-t border-slate-200 pt-4">
-                <div>
-                  <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-500">
-                    Unduh untuk rombel preview
+              {/* Unduhan gabungan — hanya untuk rombel yang DICENTANG */}
+              <div className="space-y-2 border-t border-slate-200 pt-4">
+                <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                  Unduh rombel yang dicentang ({selectedRombelIds.size})
+                </p>
+                {canDownloadBatch ? (
+                  <p className="text-xs text-slate-500">
+                    Semua rombel yang dicentang dikemas dalam satu file ZIP.
                   </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Button
-                      onClick={handleDownloadPdf}
-                      disabled={!canDownloadOne || pdfMutation.isPending}
-                      className="gap-2"
-                    >
-                      <FileText className="h-4 w-4" aria-hidden="true" />
-                      {pdfMutation.isPending ? 'Memproses' : 'PDF'}
-                    </Button>
-                    <Button
-                      onClick={handleDownloadExcel}
-                      disabled={!canDownloadOne || excelMutation.isPending}
-                      variant="secondary"
-                      className="gap-2"
-                    >
-                      <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
-                      {excelMutation.isPending ? 'Memproses' : 'Excel'}
-                    </Button>
-                  </div>
-                </div>
-
-                <div>
-                  <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-500">
-                    Unduh semua ({selectedRombelIds.size} rombel dipilih)
+                ) : (
+                  <p className="text-xs text-slate-500">
+                    Belum ada yang dicentang. Centang satu atau lebih rombel di atas.
                   </p>
-                  <div className="grid grid-cols-3 gap-2">
+                )}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 xl:grid-cols-1">
+                  {(
+                    [
+                      ['pdf', 'PDF (ZIP)', FileText],
+                      ['excel', 'Excel (ZIP)', FileSpreadsheet],
+                      ['both', 'PDF + Excel (ZIP)', Package],
+                    ] as const
+                  ).map(([format, label, Icon]) => (
                     <Button
-                      onClick={() => handleDownloadBatch('pdf')}
+                      key={format}
+                      onClick={() => handleDownloadBatch(format)}
                       disabled={!canDownloadBatch || batchMutation.isPending}
                       variant="outline"
-                      className="gap-2"
+                      className="justify-start gap-2"
                     >
-                      <FileText className="h-4 w-4" aria-hidden="true" />
-                      Semua PDF
+                      {batchFormat === format ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="truncate">
+                        {batchFormat === format ? 'Menyiapkan ZIP...' : label}
+                      </span>
                     </Button>
-                    <Button
-                      onClick={() => handleDownloadBatch('excel')}
-                      disabled={!canDownloadBatch || batchMutation.isPending}
-                      variant="outline"
-                      className="gap-2"
-                    >
-                      <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
-                      Semua Excel
-                    </Button>
-                    <Button
-                      onClick={() => handleDownloadBatch('both')}
-                      disabled={!canDownloadBatch || batchMutation.isPending}
-                      variant="outline"
-                      className="gap-2"
-                    >
-                      <Package className="h-4 w-4" aria-hidden="true" />
-                      PDF + Excel
-                    </Button>
-                  </div>
+                  ))}
                 </div>
+                {batchMutation.isPending ? (
+                  <p className="text-xs text-slate-500" role="status">
+                    Menyiapkan {selectedRombelIds.size} rombel — bisa memakan waktu hingga beberapa
+                    menit. Jangan tutup halaman ini.
+                  </p>
+                ) : null}
               </div>
             </CardContent>
           </Card>
 
           <Card className="border-slate-200">
-            <CardHeader>
-              <CardTitle className="text-base font-semibold">Preview</CardTitle>
-              <CardDescription>
-                Matriks komite 3 halaman (Kelas X / XI / XII) untuk rombel yang dipilih sebagai preview.
-              </CardDescription>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-1.5">
+                <CardTitle className="text-base font-semibold">
+                  {activeKode ? `Pratinjau ${activeKode}` : 'Pratinjau'}
+                </CardTitle>
+                <CardDescription>
+                  Matriks komite 3 halaman (Kelas X / XI / XII) untuk rombel yang sedang
+                  ditampilkan.
+                </CardDescription>
+              </div>
+              {/* Unduhan satu rombel — selalu untuk rombel yang DITAMPILKAN */}
+              <div className="flex shrink-0 flex-wrap gap-2">
+                <Button
+                  onClick={handleDownloadPdf}
+                  disabled={!canDownloadOne || pdfMutation.isPending}
+                  size="sm"
+                  className="gap-2"
+                >
+                  {pdfMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <FileText className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  Unduh PDF{activeKode ? ` ${activeKode}` : ''}
+                </Button>
+                <Button
+                  onClick={handleDownloadExcel}
+                  disabled={!canDownloadOne || excelMutation.isPending}
+                  variant="secondary"
+                  size="sm"
+                  className="gap-2"
+                >
+                  {excelMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  Unduh Excel{activeKode ? ` ${activeKode}` : ''}
+                </Button>
+              </div>
             </CardHeader>
             <CardContent>
-              {activeRombelId ? (
+              {!activeRombelId ? (
+                <EmptyState
+                  icon={FileText}
+                  title="Belum ada rombel ditampilkan"
+                  description="Klik nama salah satu rombel di sisi kiri untuk melihat pratinjau PDF."
+                />
+              ) : preview.status === 'error' ? (
+                <ErrorBox
+                  message={`Pratinjau ${activeKode} tidak bisa ditampilkan: ${preview.message}`}
+                  onRetry={() => setPreviewAttempt((n) => n + 1)}
+                />
+              ) : (
                 <div className="relative h-[75vh]">
-                  {iframeLoading ? (
-                    <div className="absolute inset-0 flex flex-col gap-2 rounded-md border border-slate-200 bg-slate-50 p-4">
+                  {!iframeReady ? (
+                    <div
+                      className="absolute inset-0 flex flex-col gap-2 rounded-md border border-slate-200 bg-slate-50 p-4"
+                      role="status"
+                      aria-label="Memuat pratinjau"
+                    >
                       <Skeleton className="h-6 w-2/3" />
                       <Skeleton className="h-4 w-full" />
                       <Skeleton className="h-4 w-5/6" />
@@ -469,23 +605,19 @@ export default function EksporPage() {
                       <Skeleton className="h-4 w-4/5" />
                     </div>
                   ) : null}
-                  <iframe
-                    key={activeRombelId}
-                    title="Preview PDF Matrix"
-                    src={`/api/v1/export/preview/pdf/${encodeURIComponent(activeRombelId)}`}
-                    className={cn(
-                      'h-full w-full rounded-md border border-slate-200 bg-white',
-                      iframeLoading && 'invisible',
-                    )}
-                    onLoad={() => setIframeLoading(false)}
-                  />
+                  {preview.status === 'ok' ? (
+                    <iframe
+                      key={`${activeRombelId}-${previewAttempt}`}
+                      title={`Pratinjau PDF ${activeKode}`}
+                      src={previewUrl(activeRombelId)}
+                      className={cn(
+                        'h-full w-full rounded-md border border-slate-200 bg-white',
+                        !iframeReady && 'invisible',
+                      )}
+                      onLoad={() => setIframeLoadedFor(activeRombelId)}
+                    />
+                  ) : null}
                 </div>
-              ) : (
-                <EmptyState
-                  icon={FileText}
-                  title="Belum ada rombel dipilih"
-                  description="Klik salah satu rombel di sisi kiri untuk melihat pratinjau PDF."
-                />
               )}
             </CardContent>
           </Card>

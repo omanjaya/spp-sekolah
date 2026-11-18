@@ -11,14 +11,14 @@ const querySchema = z.object({
   angkatan: z.coerce.number().int().min(1900).max(3000).optional(),
   rombelId: z.string().trim().min(1).max(64).optional(),
   minBulan: z.coerce.number().int().min(1).max(48).optional(),
-  limit: z.coerce.number().int().min(1).max(1000).default(200),
+  limit: z.coerce.number().int().min(1).max(10000).default(200),
 })
 
 export const GET = apiHandler(async (req: NextRequest) => {
   await requireAuth()
   const raw = Object.fromEntries(req.nextUrl.searchParams.entries())
   const parsed = querySchema.parse(raw)
-  const rows = await reportService.getTunggakan(
+  const { rows, total } = await reportService.getTunggakanWithTotal(
     {
       angkatan: parsed.angkatan,
       rombelId: parsed.rombelId,
@@ -26,5 +26,5 @@ export const GET = apiHandler(async (req: NextRequest) => {
     },
     parsed.limit,
   )
-  return { data: rows, meta: { total: rows.length } }
+  return { data: rows, meta: { total } }
 })

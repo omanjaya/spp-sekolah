@@ -16,6 +16,8 @@ export type RefundCreateInput = z.infer<typeof refundCreateSchema>
 
 export const refundFilterSchema = z.object({
   siswaId:  idSchema.optional(),
+  /** Cari berdasarkan NIS / nama siswa (server-side, lintas halaman). */
+  q:        z.string().trim().max(100).optional(),
   page:     z.coerce.number().int().positive().default(PAGINATION.DEFAULT_PAGE),
   limit:    z.coerce.number().int().positive().max(PAGINATION.MAX_LIMIT).default(PAGINATION.DEFAULT_LIMIT),
   dateFrom: z.coerce.date().optional(),
