@@ -102,9 +102,10 @@ export function useSiswaMonths(siswaId: string | null) {
   return useQuery({
     queryKey: ['kwitansi', 'siswa-months', siswaId] as const,
     queryFn: () =>
-      apiFetch<{ data: SiswaMonthStatusDto[] }>(`/api/v1/kwitansi/siswa/${siswaId}/months`).then(
-        (r) => r.data,
-      ),
+      // apiFetch sudah membuka amplop `{ success, data }` — jangan di-unwrap lagi,
+      // kalau tidak hasilnya undefined dan grid bulan tidak pernah menandai
+      // "Sudah ada kwitansi" / "Sudah bayar".
+      apiFetch<SiswaMonthStatusDto[]>(`/api/v1/kwitansi/siswa/${siswaId}/months`),
     enabled: !!siswaId,
   });
 }
