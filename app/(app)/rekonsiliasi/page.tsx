@@ -63,11 +63,45 @@ import {
 import { cn } from '@/lib/utils';
 import { useDebounce } from '@/hooks/use-debounce';
 
-interface ListResponse {
-  data: PembayaranDto[];
-  meta: { page: number; limit: number; total: number; totalPages: number };
-  totals?: { amount: number; biayaAdm: number };
+/**
+ * Baris tabel. Mode "Transaksi" memakai PembayaranDto apa adanya; mode
+ * "Semua tagihan" memakai bentuk yang sama, tetapi baris yang belum terbayar
+ * tidak punya tanggal/no. bukti/sumber.
+ */
+type RekonRow = Omit<PembayaranDto, 'statusBayar' | 'tanggalTransaksi' | 'source'> & {
+  statusBayar: 'TERBAYAR' | 'DIBATALKAN' | 'BELUM' | 'KERINGANAN' | 'PELUNASAN';
+  tanggalTransaksi: string | null;
+  source: PembayaranDto['source'] | null;
+  ditagihBpd?: boolean;
+};
+
+interface Ringkasan {
+  status: RekonRow['statusBayar'];
+  jumlah: number;
+  nominal: number;
 }
+
+interface ListResponse {
+  data: RekonRow[];
+  meta: { page: number; limit: number; total: number; totalPages: number };
+  ringkasan?: Ringkasan[];
+}
+
+type Mode = 'transaksi' | 'tagihan';
+
+const STATUS_BADGE: Record<RekonRow['statusBayar'], { label: string; className: string }> = {
+  TERBAYAR: { label: 'Terbayar', className: 'border-success/40 bg-success/10 text-success' },
+  DIBATALKAN: {
+    label: 'Dibatalkan',
+    className: 'border-destructive/40 bg-destructive/10 text-destructive',
+  },
+  BELUM: {
+    label: 'Belum terbayar',
+    className: 'border-destructive/40 bg-destructive/10 text-destructive',
+  },
+  KERINGANAN: { label: 'Keringanan', className: 'border-slate-300 bg-slate-100 text-slate-700' },
+  PELUNASAN: { label: 'Pelunasan', className: 'border-slate-300 bg-slate-100 text-slate-700' },
+};
 
 interface TahunAjaranLite {
   id: string;
@@ -122,6 +156,7 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 }
 
 interface Filters {
+  mode: Mode;
   q: string;
   angkatan: string;
   rombelId: string;
@@ -134,6 +169,7 @@ interface Filters {
 }
 
 const INIT_FILTERS: Filters = {
+  mode: 'transaksi',
   q: '',
   angkatan: '',
   rombelId: '',
@@ -152,6 +188,7 @@ const DEFAULT_HIDDEN: VisibilityState = {
   source: false,
   catatan: false,
   catatanSiswa: false,
+  ditagihBpd: false,
 };
 
 export default function RekonsiliasiPage() {
@@ -166,7 +203,7 @@ function SiswaDetailPanel({
   row,
   onClose,
 }: {
-  row: PembayaranDto | null;
+  row: RekonRow | null;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -343,7 +380,7 @@ function RekonsiliasiContent() {
     setPage(1);
   }, [debouncedSearch]);
   const [limit, setLimit] = useState(50);
-  const [selectedRow, setSelectedRow] = useState<PembayaranDto | null>(null);
+  const [selectedRow, setSelectedRow] = useState<RekonRow | null>(null);
 
   useEffect(() => {
     const wantDup = searchParams.get('duplikat') === 'true';
@@ -369,30 +406,44 @@ function RekonsiliasiContent() {
     if (filters.tahunAjaranId) out.tahunAjaranId = filters.tahunAjaranId;
     if (filters.year) out.year = filters.year;
     if (filters.month) out.month = filters.month;
-    if (filters.kodeCabang) out.kodeCabang = filters.kodeCabang;
     if (filters.status) out.status = filters.status;
-    if (filters.duplikat) out.duplikat = 'true';
+    // Cabang & duplikat hanya berlaku untuk daftar transaksi.
+    if (filters.mode === 'transaksi') {
+      if (filters.kodeCabang) out.kodeCabang = filters.kodeCabang;
+      if (filters.duplikat) out.duplikat = 'true';
+    }
     return out;
   }, [filters, debouncedSearch, page, limit, sorting]);
 
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery<ListResponse>({
-    queryKey: ['pembayaran', activeFilters],
+    // Awalan 'pembayaran' dipertahankan supaya invalidasi cache (mis. setelah
+    // simpan catatan siswa) ikut memuat ulang kedua mode.
+    queryKey: ['pembayaran', filters.mode, activeFilters],
     queryFn: async () => {
       const qs = new URLSearchParams(
         Object.entries(activeFilters).map(([k, v]) => [k, String(v)]),
       ).toString();
-      const res = await fetch(`/api/v1/pembayaran?${qs}`, {
+      const endpoint =
+        filters.mode === 'tagihan' ? '/api/v1/rekonsiliasi/tagihan' : '/api/v1/pembayaran';
+      const res = await fetch(`${endpoint}?${qs}`, {
         credentials: 'include',
       });
       if (!res.ok) {
-        throw new Error(await readErrorMessage(res, 'Gagal memuat data transaksi'));
+        throw new Error(await readErrorMessage(res, 'Gagal memuat data'));
       }
-      const body = (await res.json()) as {
-        success: boolean;
-        data: PembayaranDto[];
-        meta: { page: number; limit: number; total: number; totalPages: number };
-      };
-      return { data: body.data ?? [], meta: body.meta };
+      const meta = (await res.clone().json()) as { meta: ListResponse['meta'] };
+      if (filters.mode === 'tagihan') {
+        const body = (await res.json()) as {
+          data: { items: RekonRow[]; ringkasan: Ringkasan[] };
+        };
+        return {
+          data: body.data?.items ?? [],
+          meta: meta.meta,
+          ringkasan: body.data?.ringkasan ?? [],
+        };
+      }
+      const body = (await res.json()) as { data: RekonRow[] };
+      return { data: body.data ?? [], meta: meta.meta };
     },
   });
 
@@ -418,7 +469,7 @@ function RekonsiliasiContent() {
   });
 
   // Columns
-  const columns = useMemo<ColumnDef<PembayaranDto>[]>(
+  const columns = useMemo<ColumnDef<RekonRow>[]>(
     () => [
       {
         id: 'no',
@@ -535,18 +586,26 @@ function RekonsiliasiContent() {
         id: 'statusBayar',
         header: 'Status',
         accessorKey: 'statusBayar',
-        cell: ({ row }) => (
-          <Badge
-            variant="outline"
-            className={cn(
-              row.original.statusBayar === 'TERBAYAR'
-                ? 'border-success/40 bg-success/10 text-success'
-                : 'border-destructive/40 bg-destructive/10 text-destructive',
-            )}
-          >
-            {row.original.statusBayar === 'TERBAYAR' ? 'Terbayar' : 'Dibatalkan'}
-          </Badge>
-        ),
+        cell: ({ row }) => {
+          const badge = STATUS_BADGE[row.original.statusBayar] ?? STATUS_BADGE.BELUM;
+          return (
+            <Badge variant="outline" className={cn('whitespace-nowrap', badge.className)}>
+              {badge.label}
+            </Badge>
+          );
+        },
+      },
+      {
+        id: 'ditagihBpd',
+        header: 'Masih Ditagih BPD',
+        enableSorting: false,
+        accessorFn: (r) => (r.ditagihBpd ? 'Ya' : 'Tidak'),
+        cell: ({ row }) =>
+          row.original.ditagihBpd === undefined ? (
+            '—'
+          ) : (
+            <span className="text-xs text-slate-600">{row.original.ditagihBpd ? 'Ya' : 'Tidak'}</span>
+          ),
       },
       {
         id: 'kodeCabang',
@@ -578,7 +637,9 @@ function RekonsiliasiContent() {
         accessorKey: 'source',
         cell: ({ row }) => (
           <span className="text-xs text-slate-500">
-            {SUMBER_PEMBAYARAN_LABEL[row.original.source] ?? row.original.source}
+            {row.original.source
+              ? (SUMBER_PEMBAYARAN_LABEL[row.original.source] ?? row.original.source)
+              : '—'}
           </span>
         ),
       },
@@ -641,8 +702,12 @@ function RekonsiliasiContent() {
           .filter(([k]) => k !== 'page' && k !== 'limit')
           .map(([k, v]) => [k, String(v)]),
       );
-      const endpoint =
-        format === 'excel' ? '/api/v1/rekonsiliasi/export-excel' : '/api/v1/rekonsiliasi/export-pdf';
+      const tagihan = filters.mode === 'tagihan';
+      const endpoint = tagihan
+        ? '/api/v1/rekonsiliasi/tagihan/export-excel'
+        : format === 'excel'
+          ? '/api/v1/rekonsiliasi/export-excel'
+          : '/api/v1/rekonsiliasi/export-pdf';
       const ext = format === 'excel' ? 'xlsx' : 'pdf';
       const res = await fetch(`${endpoint}?${qs.toString()}`);
       if (!res.ok) {
@@ -652,7 +717,7 @@ function RekonsiliasiContent() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `rekonsiliasi-${hariIniWita()}.${ext}`;
+      a.download = `${tagihan ? 'semua-tagihan' : 'rekonsiliasi'}-${hariIniWita()}.${ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -669,6 +734,20 @@ function RekonsiliasiContent() {
     }
   }
 
+  const isTagihan = filters.mode === 'tagihan';
+  const satuan = isTagihan ? 'tagihan' : 'transaksi';
+
+  function changeMode(mode: Mode) {
+    // Pilihan status berbeda antar mode, jadi status direset.
+    setFilters((f) => ({ ...f, mode, status: '' }));
+    setColumnVisibility((v) => ({ ...v, ditagihBpd: mode === 'tagihan' }));
+    setSorting(
+      mode === 'tagihan' ? [{ id: 'nis', desc: false }] : [{ id: 'tanggalTransaksi', desc: false }],
+    );
+    setSelectedRow(null);
+    setPage(1);
+  }
+
   const hasFilters =
     !!search ||
     !!filters.angkatan ||
@@ -681,7 +760,7 @@ function RekonsiliasiContent() {
     filters.duplikat;
 
   function resetFilters() {
-    setFilters(INIT_FILTERS);
+    setFilters((f) => ({ ...INIT_FILTERS, mode: f.mode }));
     setSearch('');
     setPage(1);
   }
@@ -700,8 +779,8 @@ function RekonsiliasiContent() {
         title="Data Rekonsiliasi"
         description={
           isError
-            ? 'Data transaksi gagal dimuat.'
-            : `${formatAngka(totalRecords)} transaksi${hasFilters ? ' sesuai filter' : ' tercatat'}`
+            ? 'Data gagal dimuat.'
+            : `${formatAngka(totalRecords)} ${satuan}${hasFilters ? ' sesuai filter' : ' tercatat'}`
         }
         actions={
           <div className="flex gap-2">
@@ -709,20 +788,22 @@ function RekonsiliasiContent() {
               <RefreshCw className={cn('h-4 w-4', isFetching && 'animate-spin')} aria-hidden="true" />
               Muat Ulang
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => onExport('pdf')}
-              disabled={exporting !== null}
-              title="Unduh PDF sesuai filter yang sedang aktif"
-            >
-              {exporting === 'pdf' ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <FileDown className="h-4 w-4" aria-hidden="true" />
-              )}
-              PDF
-            </Button>
+            {isTagihan ? null : (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onExport('pdf')}
+                disabled={exporting !== null}
+                title="Unduh PDF sesuai filter yang sedang aktif"
+              >
+                {exporting === 'pdf' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <FileDown className="h-4 w-4" aria-hidden="true" />
+                )}
+                PDF
+              </Button>
+            )}
             <Button
               size="sm"
               onClick={() => onExport('excel')}
@@ -743,6 +824,19 @@ function RekonsiliasiContent() {
       {/* Filters */}
       <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-end gap-3">
+          <div className="w-[170px]">
+            <label htmlFor="rekon-f-mode" className="mb-1 block text-xs text-slate-500">Data</label>
+            <Select value={filters.mode} onValueChange={(v) => changeMode(v as Mode)}>
+              <SelectTrigger id="rekon-f-mode">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="transaksi">Transaksi</SelectItem>
+                <SelectItem value="tagihan">Semua tagihan</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
           <div className="relative min-w-[240px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
             <Input
@@ -849,22 +943,24 @@ function RekonsiliasiContent() {
             </Select>
           </div>
 
-          <div className="w-[120px]">
-            <label htmlFor="rekon-f-cabang" className="mb-1 block text-xs text-slate-500">
-              Cabang
-            </label>
-            <Input
-              id="rekon-f-cabang"
-              value={filters.kodeCabang}
-              onChange={(e) => {
-                setFilters((f) => ({ ...f, kodeCabang: e.target.value }));
-                setPage(1);
-              }}
-              placeholder="EB / GAPURA"
-            />
-          </div>
+          {isTagihan ? null : (
+            <div className="w-[120px]">
+              <label htmlFor="rekon-f-cabang" className="mb-1 block text-xs text-slate-500">
+                Cabang
+              </label>
+              <Input
+                id="rekon-f-cabang"
+                value={filters.kodeCabang}
+                onChange={(e) => {
+                  setFilters((f) => ({ ...f, kodeCabang: e.target.value }));
+                  setPage(1);
+                }}
+                placeholder="EB / GAPURA"
+              />
+            </div>
+          )}
 
-          <div className="w-[140px]">
+          <div className="w-[160px]">
             <label htmlFor="rekon-f-status" className="mb-1 block text-xs text-slate-500">Status</label>
             <Select
               value={filters.status || 'all'}
@@ -879,21 +975,31 @@ function RekonsiliasiContent() {
               <SelectContent>
                 <SelectItem value="all">Semua</SelectItem>
                 <SelectItem value="TERBAYAR">Terbayar</SelectItem>
-                <SelectItem value="DIBATALKAN">Dibatalkan</SelectItem>
+                {isTagihan ? (
+                  <>
+                    <SelectItem value="BELUM">Belum terbayar</SelectItem>
+                    <SelectItem value="KERINGANAN">Keringanan</SelectItem>
+                    <SelectItem value="PELUNASAN">Pelunasan</SelectItem>
+                  </>
+                ) : (
+                  <SelectItem value="DIBATALKAN">Dibatalkan</SelectItem>
+                )}
               </SelectContent>
             </Select>
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-slate-600">
-            <Checkbox
-              checked={filters.duplikat}
-              onCheckedChange={(v) => {
-                setFilters((f) => ({ ...f, duplikat: v === true }));
-                setPage(1);
-              }}
-            />
-            Hanya duplikat bayar
-          </label>
+          {isTagihan ? null : (
+            <label className="flex items-center gap-2 text-xs text-slate-600">
+              <Checkbox
+                checked={filters.duplikat}
+                onCheckedChange={(v) => {
+                  setFilters((f) => ({ ...f, duplikat: v === true }));
+                  setPage(1);
+                }}
+              />
+              Hanya duplikat bayar
+            </label>
+          )}
 
           {hasFilters ? (
             <Button variant="ghost" size="sm" onClick={resetFilters}>
@@ -928,6 +1034,13 @@ function RekonsiliasiContent() {
             </PopoverContent>
           </Popover>
         </div>
+        {isTagihan ? (
+          <p className="text-xs text-slate-500">
+            Satu baris per siswa per bulan iuran (36 bulan sejak Juli tahun angkatan), baik yang
+            sudah terbayar maupun belum. Bulan yang belum jatuh tempo tidak ditampilkan sebagai belum
+            terbayar. Tombol Excel mengunduh seluruh baris sesuai filter.
+          </p>
+        ) : null}
       </div>
 
       {/* Table */}
@@ -1035,10 +1148,10 @@ function RekonsiliasiContent() {
                       className="flex flex-col items-center gap-2 py-6 text-sm text-slate-600"
                     >
                       <AlertTriangle className="h-8 w-8 text-destructive" aria-hidden="true" />
-                      <p className="font-medium text-slate-900">Data transaksi gagal dimuat</p>
+                      <p className="font-medium text-slate-900">Data {satuan} gagal dimuat</p>
                       <p className="max-w-md text-xs text-slate-500">
                         {error instanceof Error ? error.message : 'Terjadi kesalahan.'} Ini bukan berarti
-                        tidak ada transaksi.
+                        tidak ada {satuan}.
                       </p>
                       <Button variant="outline" size="sm" onClick={() => void refetch()}>
                         <RefreshCw className="h-4 w-4" aria-hidden="true" />
@@ -1055,7 +1168,7 @@ function RekonsiliasiContent() {
                   >
                     <div className="flex flex-col items-center gap-2 py-6 text-sm text-slate-500">
                       <Inbox className="h-8 w-8 text-slate-300" aria-hidden="true" />
-                      {hasFilters ? 'Tidak ada transaksi yang cocok dengan filter.' : 'Belum ada transaksi.'}
+                      {hasFilters ? `Tidak ada ${satuan} yang cocok dengan filter.` : `Belum ada ${satuan}.`}
                       {hasFilters ? (
                         <Button variant="outline" size="sm" onClick={resetFilters}>
                           Hapus Filter
@@ -1128,10 +1241,24 @@ function RekonsiliasiContent() {
               <strong className="text-slate-900">{rows.length}</strong> baris di halaman ini
               {totalRecords > 0 ? ` dari ${formatAngka(totalRecords)} total` : ''}
             </span>
-            <span className="font-mono">
-              Total tagihan (halaman ini):{' '}
-              <strong className="text-slate-900">{fmtRupiah(totalAmount)}</strong>
-            </span>
+            {isTagihan ? (
+              (['TERBAYAR', 'BELUM'] as const).map((st) => {
+                const r = data?.ringkasan?.find((x) => x.status === st);
+                return (
+                  <span key={st} className="font-mono">
+                    {STATUS_BADGE[st].label} (sesuai filter):{' '}
+                    <strong className="text-slate-900">
+                      {formatAngka(r?.jumlah ?? 0)} · {fmtRupiah(r?.nominal ?? 0)}
+                    </strong>
+                  </span>
+                );
+              })
+            ) : (
+              <span className="font-mono">
+                Total tagihan (halaman ini):{' '}
+                <strong className="text-slate-900">{fmtRupiah(totalAmount)}</strong>
+              </span>
+            )}
             {totalBiaya > 0 ? (
               <span className="font-mono">
                 Biaya admin (halaman ini):{' '}

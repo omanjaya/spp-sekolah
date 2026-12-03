@@ -55,6 +55,7 @@ export const AKSI_AUDIT_LABEL: Record<string, string> = {
   EXPORT_PREVIEW_PDF: 'Pratinjau laporan PDF',
   EXPORT_REKONSILIASI_PDF: 'Unduh rekonsiliasi PDF',
   EXPORT_REKONSILIASI_EXCEL: 'Unduh rekonsiliasi Excel',
+  EXPORT_REKAP_TAGIHAN_EXCEL: 'Unduh semua tagihan Excel',
   EXPORT_TAGIHAN_MASTER: 'Unduh tagihan BPD',
   BACKUP_DOWNLOAD: 'Unduh backup',
   FIX_DUPLICATE_PAYMENTS: 'Perbaikan data: pembayaran ganda',
