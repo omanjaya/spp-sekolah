@@ -15,7 +15,7 @@ import {
   type Table as TanstackTable,
 } from '@tanstack/react-table';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Inbox } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { Fragment, type ReactNode, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Table,
@@ -46,6 +46,8 @@ interface DataTableProps<TData, TValue> {
   serverPaginated?: boolean;
   /** Matikan klik-header untuk mengurutkan (default aktif untuk kolom ber-accessor). */
   disableSorting?: boolean;
+  /** Konten tambahan tepat di bawah sebuah baris (mis. rincian yang dibuka). Null = tidak ada. */
+  renderSubRow?: (row: TData) => ReactNode | null;
 }
 
 export function DataTable<TData, TValue>({
@@ -60,6 +62,7 @@ export function DataTable<TData, TValue>({
   className,
   serverPaginated = false,
   disableSorting = false,
+  renderSubRow,
 }: DataTableProps<TData, TValue>) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
@@ -159,20 +162,31 @@ export function DataTable<TData, TValue>({
                 </TableCell>
               </TableRow>
             ) : (
-              table.getRowModel().rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  data-state={row.getIsSelected() ? 'selected' : undefined}
-                  onClick={onRowClick ? () => onRowClick(row.original) : undefined}
-                  className={cn(onRowClick && 'cursor-pointer hover:bg-slate-50')}
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id} className="py-2.5">
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
+              table.getRowModel().rows.map((row) => {
+                const sub = renderSubRow?.(row.original) ?? null;
+                return (
+                  <Fragment key={row.id}>
+                    <TableRow
+                      data-state={row.getIsSelected() ? 'selected' : undefined}
+                      onClick={onRowClick ? () => onRowClick(row.original) : undefined}
+                      className={cn(onRowClick && 'cursor-pointer hover:bg-slate-50')}
+                    >
+                      {row.getVisibleCells().map((cell) => (
+                        <TableCell key={cell.id} className="py-2.5">
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                    {sub !== null ? (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell colSpan={row.getVisibleCells().length} className="bg-slate-50/60 p-0">
+                          {sub}
+                        </TableCell>
+                      </TableRow>
+                    ) : null}
+                  </Fragment>
+                );
+              })
             )}
           </TableBody>
         </Table>

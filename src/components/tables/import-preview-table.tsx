@@ -95,10 +95,14 @@ function statusBadge(status: RowStatus): ReactNode {
   );
 }
 
-function availableActions(status: RowStatus): ImportAction[] {
+function availableActions(row: Pick<AnalyzedRow, 'status' | 'conflictPembayaranId'>): ImportAction[] {
+  const { status } = row;
   if (status === 'BARU') return ['import', 'skip'];
   if (status === 'DUPLIKAT_NO_BUKTI') return ['skip'];
-  if (status === 'DUPLIKAT_PERIODE') return ['roll_forward', 'skip', 'replace'];
+  // Duplikat di dalam file yang sama tidak punya pembayaran lama untuk "Ganti".
+  if (status === 'DUPLIKAT_PERIODE') {
+    return row.conflictPembayaranId ? ['roll_forward', 'skip', 'replace'] : ['roll_forward', 'skip'];
+  }
   if (status === 'NIS_TIDAK_DIKENAL') return ['skip', 'create_siswa'];
   return ['skip']; // INVALID
 }
@@ -194,7 +198,7 @@ export function ImportPreviewTable({
       // Baris terkunci (duplikat no. bukti / tidak valid) tidak pernah ikut terpilih.
       if (isLocked(r.status)) continue;
       const current = next[r.rowIndex];
-      const actions = availableActions(r.status);
+      const actions = availableActions(r);
       const action: ImportAction = current?.action ?? (actions[0] ?? 'skip');
       next[r.rowIndex] = { selected: checked, action };
     }
@@ -250,7 +254,7 @@ export function ImportPreviewTable({
                 ) : (
                   pageRows.map((row) => {
                     const sel = selections[row.rowIndex];
-                    const actions = availableActions(row.status);
+                    const actions = availableActions(row);
                     const currentAction: ImportAction =
                       sel?.action ?? row.defaultAction ?? (actions[0] ?? 'skip');
                     return (

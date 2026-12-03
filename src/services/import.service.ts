@@ -57,8 +57,26 @@ export interface AnalyzedRow {
   tellerUser: string | null
   /** Existing pembayaran id (same periode, beda bukti). Null otherwise. */
   conflictPembayaranId: string | null
+  /**
+   * rowIndex baris lain DI FILE YANG SAMA yang membuat baris ini duplikat
+   * (no. bukti sama, atau siswa + periode sama). Null bila bukan duplikat dalam file.
+   */
+  duplicateOfRowIndex: number | null
   /** Default action hint for the UI. */
   defaultAction: 'import' | 'skip' | 'replace' | 'roll_forward' | 'create_siswa'
+}
+
+/** Satu baris yang gagal saat confirm — disimpan di ImportBatch.errorDetails. */
+export interface ImportRowError {
+  rowIndex: number
+  message: string
+  nis?: string
+  nama?: string
+  periodYear?: number | null
+  periodMonth?: number | null
+  noBukti?: string
+  amount?: number
+  tanggalTransaksi?: string | null
 }
 
 export interface PreviewCounts {
@@ -133,6 +151,7 @@ function pickStatus(
   siswaId: string | null,
   dupNoBukti: boolean,
   conflictPembayaranId: string | null,
+  inFile: { noBuktiOf: number | null; periodeOf: number | null } = { noBuktiOf: null, periodeOf: null },
 ): { status: RowStatus; message: string | null; defaultAction: AnalyzedRow['defaultAction'] } {
   if (parsed.errors.length > 0) {
     return {
@@ -148,6 +167,13 @@ function pickStatus(
       defaultAction: 'skip',
     }
   }
+  if (inFile.noBuktiOf !== null) {
+    return {
+      status: 'DUPLIKAT_NO_BUKTI',
+      message: `No. Bukti ini muncul lebih dari sekali di file (sama dengan baris ${inFile.noBuktiOf + 1}). Dilewati otomatis.`,
+      defaultAction: 'skip',
+    }
+  }
   if (!siswaId) {
     return {
       status: 'NIS_TIDAK_DIKENAL',
@@ -160,6 +186,16 @@ function pickStatus(
       status: 'DUPLIKAT_PERIODE',
       message:
         'Siswa sudah bayar periode ini. Default: pindah pembayaran ini ke bulan berikutnya yang belum dibayar (roll-forward). Bisa diubah ke Lewati atau Ganti.',
+      defaultAction: 'roll_forward',
+    }
+  }
+  if (inFile.periodeOf !== null) {
+    // Siswa membayar periode yang sama dua kali DI FILE INI (belum ada di DB).
+    // Baris pertama yang diimport; baris ini harus roll-forward, kalau tidak
+    // insert-nya ditolak unique (siswaId, periode) dan pembayarannya hilang.
+    return {
+      status: 'DUPLIKAT_PERIODE',
+      message: `Siswa membayar periode ini lebih dari sekali di file ini (lihat baris ${inFile.periodeOf + 1}). Default: pindah ke bulan berikutnya yang belum dibayar (roll-forward). Bisa diubah ke Lewati.`,
       defaultAction: 'roll_forward',
     }
   }
@@ -235,22 +271,41 @@ async function analyzeParseResult(
     INVALID: 0,
   }
 
+  // Duplikat DI DALAM file yang sama (baris pertama menang). Tanpa ini, dua
+  // baris dengan siswa+periode sama sama-sama berstatus BARU, lalu baris kedua
+  // gagal unique constraint saat confirm dan pembayarannya tidak tercatat.
+  const firstRowByNoBukti = new Map<string, number>()
+  const firstRowByPeriode = new Map<string, number>()
+
   const analyzed: AnalyzedRow[] = parse.rows.map((r) => {
     const siswaId = siswaIdByNis.get(r.nis) ?? null
     const dupNoBukti = r.noBukti ? noBuktiSet.has(r.noBukti) : false
+    const valid = r.errors.length === 0
+    const noBuktiOf =
+      valid && !dupNoBukti && r.noBukti ? firstRowByNoBukti.get(r.noBukti) ?? null : null
     let conflictId: string | null = null
-    if (
-      !dupNoBukti &&
-      siswaId &&
-      r.periodYear !== null &&
-      r.periodMonth !== null
-    ) {
-      const key = `${siswaId}:${r.periodYear}:${r.periodMonth}`
-      const hit = conflictMap.get(key)
+    let periodeOf: number | null = null
+    const periodeKey =
+      siswaId && r.periodYear !== null && r.periodMonth !== null
+        ? `${siswaId}:${r.periodYear}:${r.periodMonth}`
+        : null
+    if (!dupNoBukti && noBuktiOf === null && periodeKey) {
+      const hit = conflictMap.get(periodeKey)
       if (hit && hit.noBukti !== r.noBukti) conflictId = hit.id
+      else if (!hit) periodeOf = firstRowByPeriode.get(periodeKey) ?? null
     }
 
-    const { status, message, defaultAction } = pickStatus(r, siswaId, dupNoBukti, conflictId)
+    if (valid && !dupNoBukti) {
+      if (r.noBukti && !firstRowByNoBukti.has(r.noBukti)) firstRowByNoBukti.set(r.noBukti, r.rowIndex)
+      if (periodeKey && noBuktiOf === null && !firstRowByPeriode.has(periodeKey)) {
+        firstRowByPeriode.set(periodeKey, r.rowIndex)
+      }
+    }
+
+    const { status, message, defaultAction } = pickStatus(r, siswaId, dupNoBukti, conflictId, {
+      noBuktiOf,
+      periodeOf,
+    })
     counts[status] += 1
 
     // Unused but kept to avoid TS unused var warning in future extension.
@@ -274,6 +329,7 @@ async function analyzeParseResult(
       kodeCabang: r.kodeCabang,
       tellerUser: r.tellerUser,
       conflictPembayaranId: conflictId,
+      duplicateOfRowIndex: noBuktiOf ?? periodeOf,
       defaultAction,
     }
   })
@@ -364,7 +420,7 @@ export const importService = {
     replaced: number
     rolledForward: number
     createdSiswa: number
-    errors: Array<{ rowIndex: number; message: string }>
+    errors: ImportRowError[]
   }> {
     const start = performance.now()
     const entry = cacheGet(batchId)
@@ -412,7 +468,20 @@ export const importService = {
       let replaced = 0
       let rolledForward = 0
       let createdSiswa = 0
-      const errors: Array<{ rowIndex: number; message: string }> = []
+      const errors: ImportRowError[] = []
+      // Simpan identitas baris supaya riwayat import bisa menunjukkan siswa /
+      // bulan / no. bukti yang gagal — file aslinya tidak disimpan di server.
+      const rowError = (r: AnalyzedRow, message: string): ImportRowError => ({
+        rowIndex: r.rowIndex,
+        message,
+        nis: r.nis,
+        nama: r.nama,
+        periodYear: r.periodYear,
+        periodMonth: r.periodMonth,
+        noBukti: r.noBukti,
+        amount: r.amount,
+        tanggalTransaksi: r.tanggalTransaksi,
+      })
 
       // Per-siswa reservation tracker for roll-forward (so two rolls in the
       // same batch don't collide on the same target periode).
@@ -498,10 +567,7 @@ export const importService = {
         }
 
         if (row.status === 'INVALID') {
-          errors.push({
-            rowIndex: row.rowIndex,
-            message: row.message ?? 'Baris tidak valid.',
-          })
+          errors.push(rowError(row, row.message ?? 'Baris tidak valid.'))
           continue
         }
 
@@ -512,7 +578,7 @@ export const importService = {
           !row.noBukti ||
           !row.nis
         ) {
-          errors.push({ rowIndex: row.rowIndex, message: 'Kolom wajib kosong.' })
+          errors.push(rowError(row, 'Kolom wajib kosong.'))
           continue
         }
 
@@ -575,10 +641,12 @@ export const importService = {
           } else if (sel.action === 'roll_forward') {
             const next = await findNextUnpaid(siswaId, row.periodYear, row.periodMonth)
             if (!next) {
-              errors.push({
-                rowIndex: row.rowIndex,
-                message: `Siswa sudah lunas seluruh Sumbangan Komite (36 bulan). Tidak ada slot kosong untuk roll-forward. Mohon tindak lanjut sebagai kelebihan bayar / refund manual.`,
-              })
+              errors.push(
+                rowError(
+                  row,
+                  'Siswa sudah lunas seluruh Sumbangan Komite (36 bulan). Tidak ada slot kosong untuk roll-forward. Mohon tindak lanjut sebagai kelebihan bayar / refund manual.',
+                ),
+              )
             } else {
               const reserved =
                 reservedSlots.get(siswaId) ?? new Set<string>()
@@ -599,13 +667,16 @@ export const importService = {
             success += 1
           }
         } catch (err) {
-          const msg =
-            err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'P2002'
-              ? 'Data duplikat (no. bukti atau periode sudah ada).'
-              : err instanceof Error
-                ? err.message
-                : 'Gagal insert.'
-          errors.push({ rowIndex: row.rowIndex, message: msg })
+          let msg: string
+          if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'P2002') {
+            const target = JSON.stringify((err as { meta?: { target?: unknown } }).meta?.target ?? '')
+            msg = target.includes('noBukti')
+              ? 'No. bukti ini sudah tercatat di pembayaran lain.'
+              : 'Siswa ini sudah punya pembayaran untuk periode tersebut (kemungkinan bayar dobel di file yang sama). Pilih "Pindah ke bulan berikutnya" saat import ulang.'
+          } else {
+            msg = err instanceof Error ? err.message : 'Gagal insert.'
+          }
+          errors.push(rowError(row, msg))
         }
       }
 

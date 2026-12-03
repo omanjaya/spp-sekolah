@@ -17,7 +17,7 @@ import {
 import { DataTable } from '@/components/tables/data-table';
 import { EmptyState } from '@/components/feedback/empty-state';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
-import { formatAngka, formatWaktuWita } from '@/lib/format';
+import { formatAngka, formatPeriode, formatRupiah, formatWaktuWita } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 export interface ImportBatchTableRow {
@@ -162,46 +162,63 @@ export function ImportBatchTable({
     [expanded],
   );
 
-  // Inject expanded detail rows by rendering them via a custom row wrapper.
-  // Simpler: show expanded details under the DataTable when a row is expanded.
-  const expandedRows = data.filter((r) => expanded[r.id]);
-
   return (
-    <div className="space-y-3">
-      <DataTable
-        columns={columns}
-        data={data}
-        isLoading={isLoading}
-        pageSize={pageSize}
-        serverPaginated={serverPaginated}
-        emptyState={
-          emptyState ?? (
-            <EmptyState
-              icon={Inbox}
-              title="Belum ada riwayat import"
-              description="Unggah Excel pembayaran untuk mulai mencatat riwayat import."
-            />
-          )
-        }
-      />
-      {expandedRows.length > 0 ? (
-        <div className="space-y-3">
-          {expandedRows.map((r) => (
-            <div
-              key={`detail-${r.id}`}
-              className="rounded-md border border-slate-200 bg-slate-50/60 p-4 text-sm"
-            >
-              <div className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-600">
-                <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                Rincian baris gagal — {r.fileName}
-              </div>
-              <ErrorDetails details={r.errorDetails} />
+    <DataTable
+      columns={columns}
+      data={data}
+      isLoading={isLoading}
+      pageSize={pageSize}
+      serverPaginated={serverPaginated}
+      renderSubRow={(r) =>
+        expanded[r.id] ? (
+          <div className="px-4 py-3 text-sm">
+            <div className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-600">
+              <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              Rincian baris gagal
             </div>
-          ))}
-        </div>
-      ) : null}
-    </div>
+            <ErrorDetails details={r.errorDetails} />
+          </div>
+        ) : null
+      }
+      emptyState={
+        emptyState ?? (
+          <EmptyState
+            icon={Inbox}
+            title="Belum ada riwayat import"
+            description="Unggah Excel pembayaran untuk mulai mencatat riwayat import."
+          />
+        )
+      }
+    />
   );
+}
+
+interface ErrorEntry {
+  rowIndex?: unknown;
+  row?: unknown;
+  message?: unknown;
+  nis?: unknown;
+  nama?: unknown;
+  periodYear?: unknown;
+  periodMonth?: unknown;
+  noBukti?: unknown;
+  amount?: unknown;
+}
+
+/** Identitas baris (siswa, bulan, no. bukti, nominal) — hanya ada di import baru. */
+function describeContext(entry: unknown): string | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const e = entry as ErrorEntry;
+  const parts: string[] = [];
+  if (typeof e.nis === 'string' && e.nis) {
+    parts.push(typeof e.nama === 'string' && e.nama ? `${e.nis} — ${e.nama}` : `NIS ${e.nis}`);
+  }
+  if (typeof e.periodYear === 'number' && typeof e.periodMonth === 'number') {
+    parts.push(formatPeriode(e.periodYear, e.periodMonth));
+  }
+  if (typeof e.noBukti === 'string' && e.noBukti) parts.push(`No. bukti ${e.noBukti}`);
+  if (typeof e.amount === 'number') parts.push(formatRupiah(e.amount));
+  return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 function describeEntry(entry: unknown): string {
@@ -224,9 +241,12 @@ function ErrorDetails({ details }: { details: unknown }) {
     const MAX = 100;
     return (
       <div className="space-y-1">
-        <ul className="max-h-64 space-y-1 overflow-auto">
+        <ul className="max-h-64 space-y-2 overflow-auto">
           {details.slice(0, MAX).map((entry, idx) => (
             <li key={idx} className="text-xs text-slate-700">
+              {describeContext(entry) ? (
+                <span className="block font-medium text-slate-900">{describeContext(entry)}</span>
+              ) : null}
               {describeEntry(entry)}
             </li>
           ))}
