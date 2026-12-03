@@ -220,8 +220,8 @@ export async function getTagihanReview(): Promise<TagihanReviewResult> {
     siswaIds.push(s.id)
   }
 
-  // 3. Fetch pembayaran + keringanan only for in-scope siswa × year range.
-  const [paidPembayarans, allKeringanans] = await Promise.all([
+  // 3. Fetch pembayaran + keringanan + pelunasan only for in-scope siswa × year range.
+  const [paidPembayarans, allKeringanans, allPelunasans] = await Promise.all([
     siswaIds.length === 0
       ? Promise.resolve([] as Array<{ siswaId: string; periodYear: number; periodMonth: number; source: string; tanggalTransaksi: Date }>)
       : prisma.pembayaran.findMany({
@@ -247,7 +247,25 @@ export async function getTagihanReview(): Promise<TagihanReviewResult> {
           },
           select: { siswaId: true, periodYear: true, periodMonth: true, alasan: true, jenis: true },
         }),
+    siswaIds.length === 0
+      ? Promise.resolve([] as Array<{ siswaId: string; periodeMulai: string; periodeAkhir: string; tanggalLunas: Date }>)
+      : prisma.pelunasan.findMany({
+          where: { siswaId: { in: siswaIds } },
+          select: { siswaId: true, periodeMulai: true, periodeAkhir: true, tanggalLunas: true },
+        }),
   ])
+
+  // Pelunasan = rentang 'YYYY-MM'..'YYYY-MM' yang sudah lunas (tampil "LUNAS" di matriks).
+  const pelunasanBySiswa = new Map<string, Array<{ mulai: string; akhir: string; tanggalLunas: Date }>>()
+  for (const pl of allPelunasans) {
+    const list = pelunasanBySiswa.get(pl.siswaId) ?? []
+    list.push({ mulai: pl.periodeMulai, akhir: pl.periodeAkhir, tanggalLunas: pl.tanggalLunas })
+    pelunasanBySiswa.set(pl.siswaId, list)
+  }
+  const findPelunasan = (siswaId: string, tahun: number, bulan: number) => {
+    const ym = `${tahun}-${String(bulan).padStart(2, '0')}`
+    return pelunasanBySiswa.get(siswaId)?.find((pl) => ym >= pl.mulai && ym <= pl.akhir)
+  }
 
   // Map: `${siswaId}:${year}:${month}` → { source, tanggalTransaksi }
   const rekonPaid = new Map<string, { source: string; tanggalTransaksi: Date }>()
@@ -308,6 +326,17 @@ export async function getTagihanReview(): Promise<TagihanReviewResult> {
           ...baseRow,
           status: 'dihapus_manual',
           alasan: `Keringanan: ${keringanan.alasan ?? keringanan.jenis}`,
+        })
+        counts.dihapus_manual++
+        continue
+      }
+
+      const pelunasan = findPelunasan(siswaId, master.tahun, master.bulan)
+      if (pelunasan) {
+        rows.push({
+          ...baseRow,
+          status: 'dihapus_manual',
+          alasan: `Lunas (pelunasan ${pelunasan.tanggalLunas.toISOString().slice(0, 10)})`,
         })
         counts.dihapus_manual++
         continue
